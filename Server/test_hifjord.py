@@ -253,11 +253,12 @@ class Player(unittest.TestCase):
         sent = []
         self.receiver.send = lambda button: sent.append(button)
         self.receiver.state = lambda: (len(sent) > 9, "NET")
+        self.server.stuck = 3
         self.server.wake()
-        self.assertEqual((set(sent), self.server.owned), ({"on"}, True))
+        self.assertEqual((set(sent), self.server.owned, self.server.stuck), ({"on"}, True, 0))
 
     def test_notices_a_lost_receiver(self):
-        speaker = Mock(process="sender", since=0, broken=None)
+        speaker = Mock(process="sender", since=0, broken=None, connecting=False)
         self.server.speaker = speaker
         FakeReceiver.on, FakeReceiver.source = True, "NET"
         self.server.tick(100)
@@ -273,6 +274,59 @@ class Player(unittest.TestCase):
         self.server.tick(109)
         self.server.tick(130)
         self.assertIsNone(speaker.broken)
+
+    def test_reads_the_display(self):
+        replies = []
+
+        class Telnet(socketserver.BaseRequestHandler):
+            def handle(self):
+                self.request.recv(10)
+                self.request.sendall(replies[0])
+
+        server = serve(socketserver.ThreadingTCPServer(("127.0.0.1", 0), Telnet))
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.receiver.telnet_port = server.server_address[1]
+        screen = "NSE0%s\rNSE1\x01%s\rNSE5   %s       0%%\rNSE8\r"
+        for shown, read in ((("Now Playing", "", "000:00"), ("", "")), (("Now Playing", "Song", "001:07"), ("Song", "1:07")),
+                            (("Favorites", "", "000:00"), None)):
+            replies[:] = [(screen % shown).encode()]
+            for self.receiver.driver in ("marantz", "denon"):
+                self.assertEqual(self.receiver.display(), read)
+        replies[:] = [b""]
+        self.assertIsNone(self.receiver.display())
+        self.receiver.driver = "yamaha"
+        self.assertIsNone(self.receiver.display())
+
+    def test_connects_again_when_the_receiver_does_not_play(self):
+        speaker = Mock(process="first", since=85, broken=None, connecting=True)
+        self.server.speaker, self.engine.playing = speaker, True
+        FakeReceiver.on = True
+        display = self.receiver.display = Mock(return_value=None)
+
+        def look(process, *shown):
+            speaker.process = process
+            for display.return_value in shown:
+                self.server.tick(100)
+            return speaker.refresh.call_count
+        with patch("builtins.print"):
+            look("first", ("", ""))
+            display.assert_not_called()  # Still connecting: the display shows what played before.
+            speaker.connecting = False
+            self.assertEqual(look("first", None, None), 0)  # Cannot tell, so leave it alone.
+            self.assertEqual(look("first", ("Old song", "1:07"), ("", "")), 0)  # The old song went away.
+            self.assertEqual(look("first", None, ("", "")), 1)  # One failed look does not matter.
+            self.assertEqual(look("second", ("Old song", "1:07")), 1)
+            self.assertEqual(look("second", ("Old song", "1:07")), 2)
+            self.assertEqual(look("third", ("Song", ""), ("Song", "")), 2)  # This model may not count.
+            self.assertEqual(look("third", ("", ""), ("", ""), ("", "")), 3)
+            self.assertEqual(look("fourth", ("", ""), ("", "")), 3)  # It must not go on for ever.
+            self.server.stuck = 0
+            self.assertEqual(look("fifth", ("Song", "7"), ("Song", "10"), ("", ""), ("", "")), 4)  # Played for a moment.
+            display.reset_mock()
+            self.server.tick(161)
+            display.assert_not_called()
+        self.assertEqual(self.server.stuck, 0)
 
     @unittest.skipIf(os.name == "nt", "Receivers are not supported on Windows")
     def test_reads_the_sender_for_a_lost_connection(self):

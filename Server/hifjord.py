@@ -40,6 +40,7 @@ from pathlib import Path
 
 HOME = Path(os.environ.get("HIFJORD_HOME", Path.home() / ".config/hifjord"))
 PORT = 8090
+WARM_UP = 10  # Seconds a Denon or Marantz needs after it says that it is on.
 IDLE = 900
 DRIVERS = {"none": "", "marantz": "Marantz M-CR610", "denon": "Denon / Marantz",
            "yamaha": "Yamaha MusicCast", "onkyo": "Onkyo eISCP"}
@@ -98,7 +99,7 @@ def player_folder(config):
 
 
 class Receiver:
-    http_port, iscp_port = 80, 60128
+    http_port, iscp_port, telnet_port = 80, 60128, 23
 
     def __init__(self, driver, ip):
         self.driver, self.ip = driver, ip
@@ -143,6 +144,28 @@ class Receiver:
         if not power:
             raise OSError("Unexpected receiver reply")
         return power.group(1) == "ON", source and source.group(1)
+
+    def display(self):
+        """Return (title, time) as a Denon or Marantz shows them while it plays, or None if it cannot tell."""
+        if self.driver not in ("marantz", "denon"):
+            return None
+        shown = b""
+        try:
+            with socket.create_connection((self.ip, self.telnet_port), timeout=2) as sock:
+                sock.sendall(b"NSE\r")
+                end = time.monotonic() + 3
+                while b"NSE8" not in shown and time.monotonic() < end:
+                    data = sock.recv(4096)
+                    if not data:
+                        break
+                    shown += data
+        except OSError:  # It allows one such connection at a time, and something else may hold it.
+            pass
+        lines = dict(re.findall(r"NSE(\d)([^\r]*)", shown.decode("utf-8", "replace")))
+        at = re.search(r"\d+:\d\d", lines.get("5", ""))
+        if not at or "Now Playing" not in lines.get("0", ""):
+            return None
+        return re.sub(r"[\x00-\x1f]", "", lines.get("1", "")).strip(), at.group().lstrip("0:")
 
     def send(self, button):
         direct, musiccast, iscp = COMMANDS[button]
@@ -695,6 +718,7 @@ class Server:
         self.was_playing, self.idle_since = False, None
         self.owned = False  # True after we woke the receiver.
         self.input = self.input_at = None  # Its input once playback settled.
+        self.shown, self.stuck = None, 0  # The connection and display at the last look, and failures in a row.
         self.deadline = None
         self.feedback, self.details, self.checked = "", "", 0
 
@@ -711,8 +735,10 @@ class Server:
                 time.sleep(1)
                 continue
             if on:
-                self.owned, self.input, self.input_at = True, None, None
+                self.owned, self.input, self.input_at, self.stuck = True, None, None, 0
                 self.feedback = "Receiver woken"
+                if self.receiver.driver in ("marantz", "denon"):
+                    time.sleep(WARM_UP)
                 return
         self.feedback = "Receiver did not wake"
 
@@ -746,7 +772,7 @@ class Server:
     def check_connection(self, now):
         """Notice when someone switches the receiver off or chooses another input."""
         process = self.speaker.process
-        if not process or now - self.speaker.since < 10:  # Still connecting, or the input is settling.
+        if not process or self.speaker.connecting or now - self.speaker.since < 10:  # The input may still be settling.
             self.source = None
             return
         on, source = self.receiver.state()
@@ -757,6 +783,33 @@ class Server:
             self.speaker.broken = "The receiver was switched off"
         elif source != self.source:
             self.speaker.broken = "Someone chose another input"
+        elif not is_playing(self.engine.state):
+            self.shown = None
+        elif now - self.speaker.since < 60:
+            self.check_playing(process)
+        else:
+            self.stuck = 0
+
+    def check_playing(self, process):
+        """A receiver that is still starting can accept the sound and never play it. A new connection helps.
+
+        Its display can show the previous song at first, or play for a moment, so this goes on for a minute.
+        """
+        before, shown = self.shown, self.receiver.display()
+        if not shown:  # Something else may be using the connection. Compare with the next look instead.
+            return
+        self.shown = process, shown
+        if not before or before[0] is not process:
+            return
+        title, at = shown
+        if at != before[1][1] or title and not at:  # It plays, a song just began, or this model does not count.
+            return
+        self.stuck += 1
+        if self.stuck <= 3:
+            print("Hifjord: the receiver accepted the sound but does not play it", flush=True)
+            self.speaker.refresh()
+        else:
+            self.feedback = "The receiver does not play. Switch it off and on"
 
     def prepare(self):
         if self.receiver:
