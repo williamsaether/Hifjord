@@ -1,4 +1,5 @@
 """Offline checks with a fake receiver. Nothing on the network is touched."""
+import io
 import json
 import os
 import socketserver
@@ -10,7 +11,7 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import hifjord as hf
 
@@ -233,13 +234,55 @@ class Player(unittest.TestCase):
             self.addCleanup(os.close, speaker.source)
             self.engine.send = lambda *command: order.append(command) or True
             speaker.connect = lambda: order.append("connect") or True
+            speaker.read = lambda wait: b""
             speaker.write = lambda data: order.append("ready") or True
             speaker.begin(176400)
             self.assertEqual(order, [("pause",), "connect", "ready", ("seek", 59500), ("play",)])
+            for state, after in ((None, [("play",)]), ({"is_active": False}, [])):
+                order.clear()
+                with patch.object(FakeEngine, "state", state):
+                    speaker.begin(0)
+                self.assertEqual(order[3:], after)
             order.clear()
             speaker.connect = lambda: False
             speaker.begin(0)
             self.assertEqual(order, [("pause",)])  # Never plays to nobody.
+
+    def test_keeps_waking_a_receiver_that_ignores_the_first_command(self):
+        sent = []
+        self.receiver.send = lambda button: sent.append(button)
+        self.receiver.state = lambda: (len(sent) > 9, "NET")
+        self.server.wake()
+        self.assertEqual((set(sent), self.server.owned), ({"on"}, True))
+
+    def test_notices_a_lost_receiver(self):
+        speaker = Mock(process="sender", since=0, broken=None)
+        self.server.speaker = speaker
+        FakeReceiver.on, FakeReceiver.source = True, "NET"
+        self.server.tick(100)
+        self.assertIsNone(speaker.broken)
+        FakeReceiver.source = "CD"
+        self.server.tick(103)
+        self.assertIn("input", speaker.broken)
+        FakeReceiver.on = False
+        self.server.tick(106)
+        self.assertIn("off", speaker.broken)
+        # A new connection is judged afresh.
+        FakeReceiver.on, speaker.since, speaker.broken = True, 108, None
+        self.server.tick(109)
+        self.server.tick(130)
+        self.assertIsNone(speaker.broken)
+
+    @unittest.skipIf(os.name == "nt", "Receivers are not supported on Windows")
+    def test_reads_the_sender_for_a_lost_connection(self):
+        with tempfile.TemporaryDirectory() as home, patch("hifjord.HOME", Path(home)), patch("builtins.print"):
+            speaker = hf.Speaker({"speaker": "Amp", "level": 20, "slot": 0}, engine=self.engine)
+            self.addCleanup(os.close, speaker.source)
+            for lines, lost in ((b"request failed, 403\nconnected to 10.0.0.1\n", False),
+                                (b"connected to 10.0.0.1\nresponse :  request failed\n", True)):
+                speaker.broken, speaker.process = None, Mock(stderr=io.BytesIO(lines))
+                speaker.listen(speaker.process)
+                self.assertEqual(bool(speaker.broken), lost)
 
     def test_old_player_is_renewed_when_quiet(self):
         with tempfile.TemporaryDirectory() as home, patch("hifjord.HOME", Path(home)):

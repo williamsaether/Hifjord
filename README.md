@@ -73,8 +73,9 @@ Then run `systemctl --user enable --now hifjord` and `sudo loginctl enable-linge
 
 ## What it does
 
-- **Keeps the start of the song.** Spotify pauses for a few seconds while the receiver powers on and connects, then plays from where it began.
+- **Keeps the start of the song.** Spotify pauses while the receiver powers on and connects, then plays from where it began. This takes a few seconds, or about half a minute for a Marantz M-CR610 that was switched off moments ago.
 - **Turns the receiver on and off.** This works with the Marantz M-CR610, older Denon and Marantz models, Yamaha MusicCast and Onkyo eISCP. Standby comes 15 minutes after the music stops, only if Hifjord turned the receiver on and nobody has changed its input.
+- **Reconnects when you choose it again in Spotify.** If someone switches the receiver off or picks another input, Spotify pauses instead of taking it back.
 - **Lets go when you are done.** After 20 seconds of silence the AirPlay connection closes, so others can use the receiver.
 - **Phone remote.** Setup prints a private link with playback, volume, power and a sleep timer. Show it again with `python3 hifjord.py link`. Install `python3-segno` to get a QR code too.
 
@@ -88,7 +89,7 @@ Then run `systemctl --user enable --now hifjord` and `sudo loginctl enable-linge
 
 ## Tested so far
 
-On 64-bit ARM Linux, two virtual receivers have played different sound at the same time, using a stand-in for the Spotify player. Automated tests start Hifjord on Windows, macOS and Linux. Music from Spotify to a physical receiver, and running on a physical Raspberry Pi, still need testing. Please [open an issue](https://github.com/williamsaether/Hifjord/issues) with your receiver model and what happened.
+On 64-bit ARM Linux, two virtual receivers have played different sound at the same time, using a stand-in for the Spotify player. Automated tests start Hifjord on Windows, macOS and Linux. Spotify plays on a physical Marantz M-CR610 from a Mac, including waking it. Other receivers, and running on a physical Raspberry Pi, still need testing. Please [open an issue](https://github.com/williamsaether/Hifjord/issues) with your receiver model and what happened.
 
 ## Also here
 

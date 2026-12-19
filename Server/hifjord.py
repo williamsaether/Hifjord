@@ -194,8 +194,17 @@ def read_records(data):
 RAOP = "_raop._tcp.local"
 
 
-def discover(seconds=3):
-    """Find AirPlay receivers. Returns {name: {ip, port, txt}}."""
+def speakers_in(found):
+    speakers = {}
+    for (name, kind), value in found.items():
+        if kind == 33 and name.endswith("." + RAOP) and private(found.get((value[1], 1), "")):
+            label = name[:-len(RAOP) - 1].split("@", 1)[-1]
+            speakers[label] = {"ip": found[(value[1], 1)], "port": value[0], "txt": found.get((name, 16), {})}
+    return speakers
+
+
+def discover(seconds=3, wanted=None):
+    """Find AirPlay receivers. Returns {name: {ip, port, txt}}. Stops early once the wanted one is complete."""
     found, end = {}, time.monotonic() + seconds
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(lan_address()))
@@ -204,13 +213,13 @@ def discover(seconds=3):
         while time.monotonic() < end:
             if not asked or time.monotonic() - asked > 0.9:
                 asked = time.monotonic()
-                wanted = [(RAOP, 12)]
+                asks = [(RAOP, 12)]
                 for (name, kind), value in found.items():
                     if kind == 12:
-                        wanted += [(value, k) for k in (33, 16) if (value, k) not in found]
+                        asks += [(value, k) for k in (33, 16) if (value, k) not in found]
                     elif kind == 33 and (value[1], 1) not in found:
-                        wanted.append((value[1], 1))
-                for name, kind in wanted:
+                        asks.append((value[1], 1))
+                for name, kind in asks:
                     labels = [name[:-len(RAOP) - 1]] + RAOP.split(".") if name.endswith("." + RAOP) else name.split(".")
                     question = b"".join(bytes([len(p)]) + p for p in (label.encode()[:63] for label in labels))
                     packet = struct.pack(">6H", 0, 0, 1, 0, 0, 0) + question + struct.pack(">BHH", 0, kind, 0x8001)
@@ -224,12 +233,9 @@ def discover(seconds=3):
                     found[(name, kind) if kind != 12 else (value, 12)] = value
             except (socket.timeout, ValueError, IndexError, struct.error):
                 continue
-    speakers = {}
-    for (name, kind), value in found.items():
-        if kind == 33 and name.endswith("." + RAOP) and private(found.get((value[1], 1), "")):
-            label = name[:-len(RAOP) - 1].split("@", 1)[-1]
-            speakers[label] = {"ip": found[(value[1], 1)], "port": value[0], "txt": found.get((name, 16), {})}
-    return speakers
+            if wanted and speakers_in(found).get(wanted, {}).get("txt"):
+                break
+    return speakers_in(found)
 
 
 class Speaker:
@@ -244,7 +250,9 @@ class Speaker:
         self.prepare, self.report, self.engine = prepare, report, engine
         self.pipe = player_folder(config) / "audio"
         self.process, self.address, self.stopping = None, None, False
-        self.since = self.heard = 0
+        self.since = self.heard = self.resumed = 0
+        self.connecting = False
+        self.broken = None  # Why the current connection can no longer be used.
         self.pipe.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         if not self.pipe.exists():
             os.mkfifo(str(self.pipe), 0o600)
@@ -254,7 +262,7 @@ class Speaker:
 
     def connect(self):
         self.prepare()
-        self.address = discover().get(self.name) or self.address
+        self.address = discover(3, self.name).get(self.name) or self.address
         if not self.address:
             self.report("Cannot find " + self.name)
             return False
@@ -265,9 +273,36 @@ class Speaker:
                 command += [flag, txt[key]]
         if "0" not in txt.get("et", "0").split(","):
             command.append("-e")
-        self.process = subprocess.Popen(command + [self.address["ip"], "-"], stdin=subprocess.PIPE)
+        self.process = subprocess.Popen(command + [self.address["ip"], "-"], stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.broken = None
+        threading.Thread(target=self.listen, args=(self.process,), daemon=True).start()
         self.report("")
         return True
+
+    def listen(self, process):
+        """The sender keeps running after the receiver drops it, and only says so here."""
+        connected = False
+        for line in process.stderr:
+            if b"ms after start), played" in line:  # Every second.
+                continue
+            print(line.decode("utf-8", "replace").rstrip(), flush=True)
+            connected = connected or b"connected to" in line
+            # Receivers may refuse an optional step while connecting. That is harmless.
+            if connected and b"request failed" in line and process is self.process:
+                self.broken = "Lost " + self.name
+        process.stderr.close()
+
+    def refresh(self):
+        """Someone chose this player in Spotify. An old connection may be dead, so start a new one."""
+        if self.process and time.monotonic() - self.since > 5:
+            self.resumed = time.monotonic()
+            self.broken = "Connecting again"
+
+    def drop(self):
+        if self.process:
+            self.process.kill()
+            self.process.wait()
+            self.process = None
 
     def release(self):
         if self.process:
@@ -300,14 +335,22 @@ class Speaker:
 
     def begin(self, size):
         position = self.settle(size)
-        if self.connect():
+        for _ in range(2):  # A receiver that just woke can refuse the first attempt.
+            if not self.connect():
+                return
             # More than a pipe holds, so this returns once the receiver is connected and accepts sound.
             if self.write(bytes(90000)):
-                self.since = self.heard = time.monotonic()
-                self.engine.send("seek", position)
-                self.engine.send("play")
-            else:
-                self.report("Cannot connect to " + self.name)
+                break
+        else:
+            return self.report("Cannot connect to " + self.name)
+        while self.read(0):  # Sound from before the connection.
+            pass
+        self.since = self.heard = self.resumed = time.monotonic()
+        state = self.engine.state  # None just after a start: the position is unknown, but it was playing here.
+        if state and state["is_active"]:
+            self.engine.send("seek", position)
+        if state is None or state["is_active"]:  # Not if playback moved elsewhere meanwhile.
+            self.engine.send("play")
 
     def write(self, data):
         try:
@@ -315,9 +358,7 @@ class Speaker:
             self.process.stdin.flush()
             return True
         except OSError:  # The sender stopped.
-            self.process.kill()
-            self.process.wait()
-            self.process = None
+            self.drop()
             return False
 
     def run(self):
@@ -326,9 +367,18 @@ class Speaker:
             now = time.monotonic()
             sound = any(data)  # A paused player can keep sending silence.
             if sound:
+                if now - self.heard > 1:
+                    self.resumed = now
                 self.heard = now
             if self.process:
-                if now - self.heard > self.GAP:
+                if self.broken:
+                    self.drop()
+                    print("Hifjord:", self.broken, flush=True)
+                    # Just pressed play: connect again. Otherwise someone took the receiver, so leave it to them.
+                    if now - self.resumed > 10:
+                        self.engine.send("pause")
+                        self.report(self.broken + ". Press play to connect again")
+                elif now - self.heard > self.GAP:
                     self.release()
                 elif data and not self.write(data):
                     if now - self.since < 10:  # Do not keep retrying a receiver that refuses the sound.
@@ -337,7 +387,9 @@ class Speaker:
                     else:
                         self.report("Lost " + self.name + ", reconnecting")
             elif sound:
+                self.connecting = True
                 self.begin(len(data))
+                self.connecting = False
 
     def stop(self):
         self.stopping = True
@@ -354,7 +406,7 @@ class Engine:
         self.capture = capture_for(self.folder / "audio", "hifjord%d" % config["slot"]) if config["speaker"] else None
         self.process, self.watcher, self.built = None, None, 0
         self.retry, self.update = 0, 0
-        self.state, self.problem = None, ""
+        self.state, self.problem, self.chosen = None, "", lambda: None
         self.command = [engine_path(), "-n", config["name"], "-D", str(self.folder), "-C", str(self.folder / "cache"),
                         "-z", "200", "-i", "100", "-w", "127.0.0.1:0"]
         if not config["speaker"]:
@@ -412,7 +464,8 @@ class Engine:
 
     def note(self, event):
         """Keep the latest of each value the player reports."""
-        state = dict(self.state or {"logged_in": False, "is_active": False, "status": "idle", "track": "",
+        before = self.state
+        state = dict(before or {"logged_in": False, "is_active": False, "status": "idle", "track": "",
                                     "volume": None, "position": None})
         for key in ("logged_in", "is_active", "status", "volume", "position"):
             if key in event:
@@ -422,6 +475,8 @@ class Engine:
             makers = [c["entity"]["decorations"]["identity"]["name"] for c in about.get("creators") or []]
             state["track"] = " · ".join(filter(None, [(about.get("identity") or {}).get("name"), ", ".join(makers)]))
         self.state = state
+        if before and state["is_active"] and not before["is_active"]:
+            self.chosen()
 
     def position(self):
         at = (self.state or {}).get("position")
@@ -534,6 +589,7 @@ def capture_for(pipe, sink):
 class Server:
     def __init__(self, config, receiver=None, engine=None):
         self.config, self.receiver, self.engine = config, receiver, engine
+        self.speaker, self.source = None, None
         self.lock = threading.Lock()
         self.was_playing, self.idle_since = False, None
         self.owned = False  # True after we woke the receiver.
@@ -544,12 +600,14 @@ class Server:
     def wake(self):
         if self.receiver.state()[0]:
             return
-        self.receiver.send("on")
-        for _ in range(10):
-            time.sleep(1)
+        for attempt in range(45):  # An M-CR610 ignores commands for about 20 seconds after it was switched off.
             try:
+                if attempt % 2 == 0:
+                    self.receiver.send("on")
+                time.sleep(1)
                 on = self.receiver.state()[0]
             except OSError:  # Some receivers drop the network while starting.
+                time.sleep(1)
                 continue
             if on:
                 self.owned, self.input, self.input_at = True, None, None
@@ -567,8 +625,10 @@ class Server:
                 self.sleep_now(playing)
         if not self.receiver:
             return
-        if started:
+        if started and not self.speaker:  # Otherwise the speaker does this before it connects.
             self.prepare()
+        if self.speaker:
+            self.attempt(lambda: self.check_connection(now))
         if self.owned and self.input is None:
             self.input_at = self.input_at or now + 10  # AirPlay changes the input when it connects.
             if now >= self.input_at:
@@ -581,6 +641,21 @@ class Server:
             if now - self.idle_since >= IDLE:
                 with self.lock:
                     self.attempt(self.standby)
+
+    def check_connection(self, now):
+        """Notice when someone switches the receiver off or chooses another input."""
+        process = self.speaker.process
+        if not process or now - self.speaker.since < 10:  # Still connecting, or the input is settling.
+            self.source = None
+            return
+        on, source = self.receiver.state()
+        if process is not self.speaker.process:
+            return
+        self.source = self.source or source
+        if not on:
+            self.speaker.broken = "The receiver was switched off"
+        elif source != self.source:
+            self.speaker.broken = "Someone chose another input"
 
     def prepare(self):
         if self.receiver:
@@ -963,6 +1038,8 @@ class Unit:
         self.engine = Engine(config)
         self.server = Server(config, receiver, self.engine)
         self.speaker = Speaker(config, self.server.prepare, self.report, self.engine) if config["speaker"] else None
+        if self.speaker:
+            self.server.speaker, self.engine.chosen = self.speaker, self.speaker.refresh
         self.silent_since = None
         self.thread = threading.Thread(target=self.run, daemon=True)
 
@@ -986,7 +1063,7 @@ class Unit:
             time.sleep(3)
 
     def check_sound(self, now):
-        if not is_playing(self.engine.state):
+        if self.speaker.connecting or not is_playing(self.engine.state):
             self.silent_since = None
         elif now - self.speaker.heard < 15:
             self.silent_since = now
