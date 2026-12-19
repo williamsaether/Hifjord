@@ -116,3 +116,7 @@ Not tried on real equipment yet: any other receiver, two receivers at once, a Ra
 ## Credits
 
 Hifjord downloads and runs [Spotify Soloist](https://github.com/spotify/soloist), under Spotify's own terms, and [libraop](https://github.com/philippe44/libraop) (MIT) for AirPlay, with [small additions](Server/sender). It is not affiliated with Spotify, Apple or any receiver maker.
+
+## License
+
+Hifjord is free software under the [GNU General Public License v3.0](LICENSE). You may use, change and share it. If you share a changed version, share its source code under the same license. The additions to libraop in [Server/sender](Server/sender) are under libraop's own MIT license instead. Spotify Soloist is not part of Hifjord and has its own terms.

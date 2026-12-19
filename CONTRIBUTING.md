@@ -19,6 +19,8 @@ Leave out your Spotify name, Spotify key and private phone link. Logs and `confi
 
 GitHub runs the tests on Linux, macOS and Windows for every pull request.
 
+What you contribute is shared under the same license as the part you change: [GPL-3.0](LICENSE), or MIT for `Server/sender`. You keep the copyright to your own work.
+
 ## Finding your way
 
 | Where | What |
