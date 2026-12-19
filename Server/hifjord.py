@@ -17,6 +17,7 @@ import hmac
 import io
 import ipaddress
 import json
+import math
 import os
 import platform
 import plistlib
@@ -56,12 +57,14 @@ ENGINE = "https://soloist-builds.spotifycdn.com/soloist_release_"
 KEY_PAGE = "https://developer.spotify.com/dashboard/soloist"
 REFRESH = 30 * 86400
 EXPIRED = 10  # The player's exit code for a build that is too old.
-SENDER = "https://raw.githubusercontent.com/philippe44/libraop/3f3cda56d0c0293678009af8fc331c4eb0cee445/bin/cliraop-"
+# Built from Server/sender by the Sender workflow.
+SENDER = "https://github.com/williamsaether/Hifjord/releases/download/sender-1/airplay-sender-"
+SENDER_NAME = "airplay-sender"
 SENDER_SHA = {
-    "linux-aarch64": "f40fe13c024905943d1fd64154589ba7725accad164bcf5c06e3a05946eaf3e9",
-    "linux-arm": "71fd4092f4114243087672ffce0f1d30bb65ccddafc846c02b0f7478b4e63acd",
-    "linux-x86_64": "81f9801a0627229b80b8dd362a39df367496cf07bbfcca11743c4da5fa852d10",
-    "macos-arm64": "96fbd4f28e694a7231ca73b177fc6330cdd105cdb523431347e00615fae2e0a0",
+    "linux-aarch64": "38be458ba31bc8c98cddf9640665dbc4b860caf8dae08e8099d64acc5faae7c9",
+    "linux-arm": "fa2872a2743af4503f218c376e79037d6ab3d3b9f9ade0acf781a468bcbba7cb",
+    "linux-x86_64": "a9634beb31a84cec1c164ad4cd932b2514cd41edd8ed36437ca260f52c3dec82",
+    "macos-arm64": "19301d22f46f6f04de5f889364672639eb88890d6f6502ae4550c89e9a2340fc",
 }
 # (system, machine, bits): player build, AirPlay sender build.
 BUILDS = {
@@ -246,12 +249,13 @@ class Speaker:
     GAP = 20  # Seconds of silence before the receiver is released for other uses.
 
     def __init__(self, config, prepare=lambda: None, report=lambda text: None, engine=None):
-        self.name, self.level = config["speaker"], config["level"]
+        self.name = config["speaker"]
         self.prepare, self.report, self.engine = prepare, report, engine
         self.pipe = player_folder(config) / "audio"
         self.process, self.address, self.stopping = None, None, False
         self.since = self.heard = self.resumed = 0
         self.connecting = False
+        self.notes = self.told_song = self.told_at = self.told_volume = None  # What the receiver was told.
         self.broken = None  # Why the current connection can no longer be used.
         self.pipe.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         if not self.pipe.exists():
@@ -267,13 +271,18 @@ class Speaker:
             self.report("Cannot find " + self.name)
             return False
         txt = self.address["txt"]
-        command = [str(HOME / "cliraop"), "-p", str(self.address["port"]), "-v", str(self.level)]
+        outlet, self.notes = os.pipe()
+        os.set_blocking(self.notes, False)
+        self.told_song = self.told_at = self.told_volume = None
+        command = [str(HOME / SENDER_NAME), "-f", "-c", str(outlet), "-p", str(self.address["port"]), "-v", str(self.engine.level)]
         for flag, key in (("-t", "et"), ("-m", "md"), ("-o", "am")):
             if txt.get(key):
                 command += [flag, txt[key]]
         if "0" not in txt.get("et", "0").split(","):
             command.append("-e")
-        self.process = subprocess.Popen(command + [self.address["ip"], "-"], stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.process = subprocess.Popen(command + [self.address["ip"], "-"], stdin=subprocess.PIPE, stderr=subprocess.PIPE,
+                                        pass_fds=[outlet])
+        os.close(outlet)
         self.broken = None
         threading.Thread(target=self.listen, args=(self.process,), daemon=True).start()
         self.report("")
@@ -287,8 +296,8 @@ class Speaker:
                 continue
             print(line.decode("utf-8", "replace").rstrip(), flush=True)
             connected = connected or b"connected to" in line
-            # Receivers may refuse an optional step while connecting. That is harmless.
-            if connected and b"request failed" in line and process is self.process:
+            # No response means it is gone. Refusing an optional request is harmless and reads differently.
+            if connected and b"response :  request failed" in line and process is self.process:
                 self.broken = "Lost " + self.name
         process.stderr.close()
 
@@ -298,11 +307,43 @@ class Speaker:
             self.resumed = time.monotonic()
             self.broken = "Connecting again"
 
+    def tell(self, lines):
+        try:
+            os.write(self.notes, lines.encode())
+            return True
+        except OSError:  # The sender stopped, or is behind. Sound matters more.
+            return False
+
+    def describe(self):
+        """Tell the receiver the volume and what is playing, when that changed."""
+        volume = self.engine.level, self.engine.slider
+        if volume != self.told_volume and self.tell("volume\t%d\t%.3f\n" % (volume[0], make_up(volume[1]))):
+            self.told_volume = volume
+        state = self.engine.state
+        if not state or not state["song"] or not is_playing(state):
+            return
+        title, artist, album, duration = state["song"]
+        lines = ""
+        if self.told_song != state["song"]:
+            fields = [re.sub(r"\s+", " ", text).encode()[:240].decode("utf-8", "ignore") for text in (title, artist, album)]
+            lines += "song\t" + "\t".join(fields) + "\n"
+        if self.told_song != state["song"] or self.told_at != state["position"]:
+            elapsed = max(0, self.engine.position() - 1250)  # What is heard now, behind AirPlay's buffer.
+            lines += "progress\t%d\t%d\n" % (elapsed, duration)
+        if lines and self.tell(lines):
+            self.told_song, self.told_at = state["song"], state["position"]
+
+    def finish(self):
+        self.process = None
+        if self.notes is not None:
+            os.close(self.notes)
+            self.notes = None
+
     def drop(self):
         if self.process:
             self.process.kill()
             self.process.wait()
-            self.process = None
+            self.finish()
 
     def release(self):
         if self.process:
@@ -315,7 +356,7 @@ class Speaker:
             except subprocess.TimeoutExpired:
                 self.process.kill()
                 self.process.wait()
-            self.process = None
+            self.finish()
 
     def read(self, wait):
         return os.read(self.source, 16384) if select.select([self.source], [], [], wait)[0] else b""
@@ -331,15 +372,16 @@ class Speaker:
                 size += len(data)
                 quiet = time.monotonic() + 0.3
         # The player counts up to half a second that it had not yet played. Nobody has heard any of it.
-        return max(0, self.engine.position() - size * 1000 // 176400 - 500)
+        return max(0, self.engine.position() - size * 1000 // 352800 - 500)
 
     def begin(self, size):
         position = self.settle(size)
         for _ in range(2):  # A receiver that just woke can refuse the first attempt.
             if not self.connect():
                 return
+            self.describe()
             # More than a pipe holds, so this returns once the receiver is connected and accepts sound.
-            if self.write(bytes(90000)):
+            if self.write(bytes(96000)):
                 break
         else:
             return self.report("Cannot connect to " + self.name)
@@ -386,6 +428,8 @@ class Speaker:
                         self.report("Cannot play to " + self.name)
                     else:
                         self.report("Lost " + self.name + ", reconnecting")
+                elif data:
+                    self.describe()
             elif sound:
                 self.connecting = True
                 self.begin(len(data))
@@ -407,8 +451,12 @@ class Engine:
         self.process, self.watcher, self.built = None, None, 0
         self.retry, self.update = 0, 0
         self.state, self.problem, self.chosen = None, "", lambda: None
+        self.most = config.get("max", 100)  # The receiver is never set louder than this.
+        self.start_level = min(config.get("level", 20), self.most)
+        self.settle = None
+        self.reset_volume()
         self.command = [engine_path(), "-n", config["name"], "-D", str(self.folder), "-C", str(self.folder / "cache"),
-                        "-z", "200", "-i", "100", "-w", "127.0.0.1:0"]
+                        "-z", "200", "-i", str(self.slider), "-w", "127.0.0.1:0"]
         if not config["speaker"]:
             self.command = self.command[:-4] + self.command[-2:]  # Leave this computer's volume alone.
 
@@ -434,6 +482,7 @@ class Engine:
                 if (self.folder / name).exists():
                     (self.folder / name).unlink()
             self.built = os.path.getmtime(engine_path())
+            self.reset_volume()
             env = self.capture.environment() if self.capture else None
             self.process = subprocess.Popen(self.command, env=env)
         if self.capture and self.process:
@@ -465,7 +514,7 @@ class Engine:
     def note(self, event):
         """Keep the latest of each value the player reports."""
         before = self.state
-        state = dict(before or {"logged_in": False, "is_active": False, "status": "idle", "track": "",
+        state = dict(before or {"logged_in": False, "is_active": False, "status": "idle", "track": "", "song": None,
                                     "volume": None, "position": None})
         for key in ("logged_in", "is_active", "status", "volume", "position"):
             if key in event:
@@ -473,10 +522,62 @@ class Engine:
         if "item" in event:
             about = (event["item"] or {}).get("decorations") or {}
             makers = [c["entity"]["decorations"]["identity"]["name"] for c in about.get("creators") or []]
-            state["track"] = " · ".join(filter(None, [(about.get("identity") or {}).get("name"), ", ".join(makers)]))
+            title = (about.get("identity") or {}).get("name") or ""
+            album = (((about.get("parent") or {}).get("entity") or {}).get("decorations") or {}).get("identity") or {}
+            state["song"] = (title, ", ".join(makers), album.get("name") or "",
+                             int((about.get("playback") or {}).get("duration_ms") or 0)) if title else None
+            state["track"] = " · ".join(filter(None, [title, ", ".join(makers)]))
         self.state = state
+        if self.capture and "volume" in event:
+            self.follow(state["volume"])
         if before and state["is_active"] and not before["is_active"]:
             self.chosen()
+
+    def reset_volume(self):
+        self.level = self.start_level  # Volume of the receiver.
+        self.slider = self.moved_from = slider_for(self.level)  # Spotify's, and where it was before Hifjord moved it.
+        self.moving = None
+
+    def follow(self, slider):
+        """Work out the receiver's volume from Spotify's slider.
+
+        A phone's volume buttons move the slider by a sixteenth, far too much for one press. So a press
+        becomes one step on the receiver, and the slider is then moved to where that volume belongs.
+        """
+        before, self.slider = self.slider, slider
+        if slider == self.moving:
+            self.moving = None
+            return
+        # A phone can round the position it was given, or press before it knows about it.
+        echo = slider == PRESSES[round(before / 6.25)]
+        press = 0 if echo else pressed(before, slider) or pressed(self.moved_from, slider)
+        if slider == 0:
+            self.level = 0
+        elif press:
+            self.level = min(self.most, next_stop(self.level, press))
+        elif not echo and slider != before:
+            self.level = min(self.most, receiver_volume(slider))
+        if not echo:
+            self.place_slider(0.7)  # Wait until the finger has left it.
+
+    def step(self, direction):
+        self.level = min(self.most, next_stop(self.level, direction))
+        self.place_slider(0)
+        return True
+
+    def place_slider(self, delay):
+        if self.settle:
+            self.settle.cancel()
+        self.settle = threading.Timer(delay, self.move_slider)
+        self.settle.daemon = True
+        self.settle.start()
+
+    def move_slider(self):
+        target = slider_for(self.level)
+        if target != self.slider:
+            self.moved_from, self.moving = self.slider, target
+            if not self.send("volume", target):
+                self.moving = None
 
     def position(self):
         at = (self.state or {}).get("position")
@@ -564,13 +665,13 @@ class PulseCapture:
                 raise OSError("No sound server. Run: sudo apt install pulseaudio pulseaudio-utils")
             if self.sink.encode() not in found.stdout.split():
                 subprocess.run(["pactl", "load-module", "module-null-sink", "sink_name=" + self.sink, "rate=44100",
-                                "channels=2", "format=s16le"], stdout=subprocess.DEVNULL, check=True)
+                                "channels=2", "format=float32le"], stdout=subprocess.DEVNULL, check=True)
 
     def supervise(self, player):
         if self.process is None or self.process.poll() is not None:
             self.ensure()
             with open(str(self.pipe), "r+b", buffering=0) as pipe:
-                self.process = subprocess.Popen(["parec", "--device=" + self.sink + ".monitor", "--format=s16le", "--rate=44100",
+                self.process = subprocess.Popen(["parec", "--device=" + self.sink + ".monitor", "--format=float32le", "--rate=44100",
                                                  "--channels=2", "--latency-msec=50"], stdout=pipe)
 
     def stop(self):
@@ -703,7 +804,11 @@ class Server:
             self.feedback = ""
             return True
         if button in player and self.engine:
-            action = lambda: self.engine.send(*player[button])
+            direction = {"louder": 1, "quieter": -1}.get(button)
+            if direction and self.engine.capture:
+                action = lambda: self.engine.step(direction)
+            else:
+                action = lambda: self.engine.send(*player[button])
         elif button in COMMANDS and self.receiver:
             action = lambda: self.receiver.send(button)
         else:
@@ -737,11 +842,46 @@ class Server:
             title = status["track"] or "Choose " + self.config["name"] + " in Spotify"
         volume = "Player"
         if status and status["volume"] is not None:
-            volume += " · %d%%" % status["volume"]
+            volume += " · %d%%" % (self.engine.level if self.engine.capture else status["volume"])
         return {"player": "Spotify Connect" if self.engine else "", "playing": is_playing(status), "track": title,
                 "volume": volume, "output": self.config.get("speaker") or "This computer", "selected": False, "busy": self.lock.locked(),
                 "driver": DRIVERS[self.receiver.driver] if self.receiver else "", "details": self.details,
                 "timer": self.deadline is not None, "feedback": self.feedback}
+
+
+AUDIBLE = 12  # The player sends no sound at all at 10% and below.
+LOWEST = 25  # Slider position of the lowest volume, with room below it for a few quick presses.
+PRESSES = [0, 6, 12, 19, 25, 31, 37, 44, 50, 56, 62, 69, 75, 81, 87, 94, 100]  # Where a phone's volume buttons stop.
+# Volumes where the display of an M-CR610 goes up by one, as measured. About 2% for other receivers.
+STOPS = [0] + [math.ceil(n * 2.1 - 0.42) for n in range(1, 48)]
+
+
+def next_stop(level, direction):
+    if direction > 0:
+        return next((stop for stop in STOPS if stop > level), level)
+    return next((stop for stop in reversed(STOPS) if stop < level), 0)
+
+
+def receiver_volume(slider):
+    """Spread the part of the slider above LOWEST over the receiver's whole range."""
+    return max(1, round((slider - LOWEST) * 100 / (100 - LOWEST))) if slider else 0
+
+
+def slider_for(level):
+    return LOWEST + round(level * (100 - LOWEST) / 100) if level else 0
+
+
+def pressed(before, slider):
+    """1 or -1 when this change looks like one press of a phone's volume button, otherwise 0."""
+    moved = abs(slider - before)
+    if moved in (6, 7) or 3 <= moved <= 10 and slider in PRESSES:
+        return 1 if slider > before else -1
+    return 0
+
+
+def make_up(slider):
+    """Undo the player's own volume, which is the cube of its slider, so the receiver can set it instead."""
+    return (100 / max(slider, AUDIBLE)) ** 3
 
 
 def is_playing(status):
@@ -877,6 +1017,20 @@ def install_mac_helper():
         raise ValueError("Could not build the sound helper. Run: xcode-select --install, then run setup again.")
 
 
+def install_output():
+    """Everything needed to send sound to a receiver. Does nothing when it is all current."""
+    build = this_computer()[1]
+    sender = HOME / SENDER_NAME
+    if not sender.exists() or hashlib.sha256(sender.read_bytes()).hexdigest() != SENDER_SHA[build]:
+        print("Downloading the AirPlay sender...", flush=True)
+        install(SENDER_NAME, download(SENDER + build, SENDER_SHA[build]))
+    check_starts(sender)
+    if platform.system() == "Darwin":
+        install_mac_helper()
+    elif not shutil.which("pactl") or not shutil.which("parec"):
+        raise ValueError("Sound tools are missing. Run: sudo apt install pulseaudio pulseaudio-utils, then run setup again.")
+
+
 def set_key(folder):
     """Give the player its Spotify key. Only the player stores it."""
     target = folder / "credentials/api_key"
@@ -962,15 +1116,7 @@ def setup():
         level = int(ask("Receiver volume when music starts, 1-100. Start low", "20"))
         if not 1 <= level <= 100:
             raise ValueError("Use a volume from 1 to 100.")
-        if not (HOME / "cliraop").exists():
-            build = this_computer()[1]
-            print("Downloading the AirPlay sender (libraop)...")
-            install("cliraop", download(SENDER + build, SENDER_SHA[build]))
-        check_starts(HOME / "cliraop")
-        if platform.system() == "Darwin":
-            install_mac_helper()
-        elif not shutil.which("pactl") or not shutil.which("parec"):
-            raise ValueError("Sound tools are missing. Run: sudo apt install pulseaudio pulseaudio-utils, then run setup again.")
+        install_output()
     # Old receivers can still list their own retired Spotify entry, so never reuse their exact name.
     name = ask("Name shown in Spotify", speaker + " Hifjord" if speaker else "Hifjord")
     if name == speaker:
@@ -992,6 +1138,8 @@ def setup():
     slot = old["slot"] if old else next(n for n in range(100) if n not in [c["slot"] for c in configs])
     config = {"slot": slot, "name": name, "speaker": speaker, "level": level, "driver": driver, "ip": ip,
               "key": secrets.token_hex(24)}
+    if old and "max" in old:
+        config["max"] = old["max"]  # Running setup again must not lift a volume limit.
     set_key(player_folder(config))
     save(HOME / "config.json", {"receivers": sorted(configs + [config], key=lambda c: c["slot"])})
     show_link(config)
@@ -1085,6 +1233,8 @@ def run():
     configs = load()
     if not os.path.exists(engine_path()):
         raise ValueError("The Spotify player is missing. Run setup again.")
+    if any(config["speaker"] for config in configs):
+        install_output()  # After an update, old and new parts would not understand each other.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     units = [Unit(config) for config in configs]
     web([unit.server for unit in units])

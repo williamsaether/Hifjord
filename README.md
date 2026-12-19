@@ -77,6 +77,8 @@ Then run `systemctl --user enable --now hifjord` and `sudo loginctl enable-linge
 - **Turns the receiver on and off.** This works with the Marantz M-CR610, older Denon and Marantz models, Yamaha MusicCast and Onkyo eISCP. Standby comes 15 minutes after the music stops, only if Hifjord turned the receiver on and nobody has changed its input.
 - **Reconnects when you choose it again in Spotify.** If someone switches the receiver off or picks another input, Spotify pauses instead of taking it back.
 - **Lets go when you are done.** After 20 seconds of silence the AirPlay connection closes, so others can use the receiver.
+- **Spotify's volume sets the receiver's own volume.** One press of a phone's volume button is one step. Dragging the slider makes bigger changes, and full slider means full volume. To set a limit, add `"max": 30` to the receiver in `config.json`. Receivers that refuse volume commands get the volume from Hifjord instead.
+- **Shows the song, artist and time** on receivers with a display.
 - **Phone remote.** Setup prints a private link with playback, volume, power and a sleep timer. Show it again with `python3 hifjord.py link`. Install `python3-segno` to get a QR code too.
 
 ## Good to know
@@ -98,4 +100,4 @@ On 64-bit ARM Linux, two virtual receivers have played different sound at the sa
 
 ## Credits
 
-Hifjord downloads and runs [Spotify Soloist](https://github.com/spotify/soloist), under Spotify's own terms, and [libraop](https://github.com/philippe44/libraop) (MIT) for AirPlay. It is not affiliated with Spotify, Apple or any receiver maker.
+Hifjord downloads and runs [Spotify Soloist](https://github.com/spotify/soloist), under Spotify's own terms, and [libraop](https://github.com/philippe44/libraop) (MIT) for AirPlay, with [small additions](Server/sender). It is not affiliated with Spotify, Apple or any receiver maker.

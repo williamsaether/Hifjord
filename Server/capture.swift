@@ -1,5 +1,5 @@
 // Hifjord audio helper for macOS: captures one process, mutes it on this Mac, and writes
-// 16-bit 44.1 kHz stereo to a pipe. Usage: capture PID PIPE
+// 32-bit float 44.1 kHz stereo to a pipe. Usage: capture PID PIPE
 import AVFoundation
 import CoreAudio
 
@@ -87,7 +87,7 @@ check(AudioHardwareCreateAggregateDevice([
 ] as CFDictionary, &device), "Opening the capture")
 
 guard let input = AVAudioFormat(streamDescription: &format),
-  let output = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 44100, channels: 2, interleaved: true),
+  let output = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 44100, channels: 2, interleaved: true),
   let converter = AVAudioConverter(from: input, to: output) else { fail("unsupported audio format") }
 
 let queue = DispatchQueue(label: "capture", qos: .userInteractive)
@@ -101,9 +101,9 @@ check(AudioDeviceCreateIOProcIDWithBlock(&proc, device, queue) { _, data, _, _, 
     given = true
     return source
   }
-  let bytes = Int(target.frameLength) * 4
+  let bytes = Int(target.frameLength) * 8
   // Writes up to PIPE_BUF (512 bytes) are all or nothing, so left and right never swap.
-  guard let samples = target.int16ChannelData?[0] else { return }
+  guard let samples = target.floatChannelData?[0] else { return }
   samples.withMemoryRebound(to: UInt8.self, capacity: bytes) { start in
     var at = 0
     while at < bytes {

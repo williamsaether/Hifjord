@@ -50,7 +50,7 @@ class FakeOnkyo(socketserver.StreamRequestHandler):
 
 
 class FakeEngine:
-    problem = ""
+    problem, capture, level, slider = "", None, 44, 50
 
     def __init__(self):
         self.playing, self.calls = False, []
@@ -235,8 +235,9 @@ class Player(unittest.TestCase):
             self.engine.send = lambda *command: order.append(command) or True
             speaker.connect = lambda: order.append("connect") or True
             speaker.read = lambda wait: b""
+            speaker.describe = lambda: None
             speaker.write = lambda data: order.append("ready") or True
-            speaker.begin(176400)
+            speaker.begin(352800)
             self.assertEqual(order, [("pause",), "connect", "ready", ("seek", 59500), ("play",)])
             for state, after in ((None, [("play",)]), ({"is_active": False}, [])):
                 order.clear()
@@ -278,11 +279,72 @@ class Player(unittest.TestCase):
         with tempfile.TemporaryDirectory() as home, patch("hifjord.HOME", Path(home)), patch("builtins.print"):
             speaker = hf.Speaker({"speaker": "Amp", "level": 20, "slot": 0}, engine=self.engine)
             self.addCleanup(os.close, speaker.source)
-            for lines, lost in ((b"request failed, 403\nconnected to 10.0.0.1\n", False),
+            for lines, lost in ((b"connected to 10.0.0.1\n<------ : request failed, error RTSP/1.0 403\n", False),
                                 (b"connected to 10.0.0.1\nresponse :  request failed\n", True)):
                 speaker.broken, speaker.process = None, Mock(stderr=io.BytesIO(lines))
                 speaker.listen(speaker.process)
                 self.assertEqual(bool(speaker.broken), lost)
+
+    @unittest.skipIf(os.name == "nt", "Receivers are not supported on Windows")
+    def test_tells_the_receiver_what_is_playing(self):
+        with tempfile.TemporaryDirectory() as home, patch("hifjord.HOME", Path(home)):
+            speaker = hf.Speaker({"speaker": "Amp", "level": 20, "slot": 0}, engine=self.engine)
+            self.addCleanup(os.close, speaker.source)
+            outlet, speaker.notes = os.pipe()
+            self.addCleanup(os.close, outlet)
+            state = {"volume": 50, "is_active": True, "status": "playing", "song": ("A\tB\nC", "Ærø", "ø" * 300, 200000), "position": {"a": 1}}
+            with patch.object(FakeEngine, "state", state):
+                speaker.describe()
+                speaker.describe()  # Nothing new.
+                lines = os.read(outlet, 5000).decode().split("\n")
+                self.assertEqual(lines.pop(0), "volume\t44\t8.000")
+                self.assertEqual(lines[0], "song\tA B C\tÆrø\t" + "ø" * 120)
+                self.assertEqual(lines[1:], ["progress\t59750\t200000", ""])
+                state["position"] = {"a": 2}  # Moved within the song.
+                speaker.describe()
+                self.assertTrue(os.read(outlet, 5000).startswith(b"progress"))
+                self.engine.level = self.engine.slider = 0
+                speaker.describe()
+                self.assertEqual(os.read(outlet, 5000), b"volume\t0\t578.704\n")
+            speaker.finish()
+
+    def test_volume_range(self):
+        self.assertEqual([hf.receiver_volume(v) for v in (0, 1, 25, 40, 100)], [0, 1, 1, 20, 100])
+        for level in (1, 20, 50, 100):
+            self.assertLessEqual(abs(hf.receiver_volume(hf.slider_for(level)) - level), 1)
+
+    @unittest.skipIf(os.name == "nt", "Receivers are not supported on Windows")
+    def test_one_button_press_is_one_step(self):
+        with tempfile.TemporaryDirectory() as home, patch("hifjord.HOME", Path(home)), patch("hifjord.capture_for"), \
+                patch("hifjord.threading.Timer"):
+            def engine(**more):
+                made = hf.Engine(dict({"name": "Amp", "speaker": "Amp", "slot": 0, "level": 20}, **more))
+                made.send = Mock(return_value=True)
+                return made
+
+            def levels(made, *sliders):
+                seen = []
+                for slider in sliders:
+                    made.note({"volume": slider})
+                    seen.append(made.level)
+                return seen
+            amp = engine()
+            self.assertEqual(levels(amp, 40, 44, 50, 56), [20, 21, 23, 25])
+            amp.move_slider()  # The slider goes where 25 belongs, which is no change of volume.
+            amp.send.assert_called_once_with("volume", 44)
+            self.assertEqual(levels(amp, 44, 37), [25, 23])
+            amp.move_slider()
+            self.assertEqual(levels(amp, 31), [21])  # Pressed before the phone knew about the move.
+            self.assertEqual(hf.STOPS[:9], [0, 2, 4, 6, 8, 11, 13, 15, 17])  # Measured.
+            for at, level in enumerate(hf.STOPS[1:-3], 1):  # From every position, whether or not the phone rounds it first.
+                for phone in (hf.slider_for(level), round(hf.slider_for(level) / 6.25) * 6.25):
+                    for direction in (1, -1):
+                        amp = engine(level=level)
+                        target = min(100, round(phone + direction * 6.25 - 0.01))
+                        self.assertEqual(levels(amp, hf.slider_for(level), target)[-1], hf.STOPS[at + direction], (level, target))
+            self.assertEqual(levels(engine(), 40, 37), [20, 20])  # Only rounded by the phone.
+            self.assertEqual(levels(engine(), 40, 70, 0), [20, 60, 0])  # Dragged.
+            self.assertEqual(levels(engine(max=17), 40, 100, 94, 100), [17, 17, 15, 17])
 
     def test_old_player_is_renewed_when_quiet(self):
         with tempfile.TemporaryDirectory() as home, patch("hifjord.HOME", Path(home)):
@@ -310,10 +372,9 @@ class Player(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as home, patch("hifjord.HOME", Path(home)), patch("hifjord.show_link"), \
                 patch("hifjord.install_engine"), patch("hifjord.check_starts"), \
-                patch("hifjord.install_mac_helper"), patch("hifjord.shutil.which"), \
+                patch("hifjord.install_output"), \
                 patch("hifjord.this_computer", return_value=("x", "y")), patch("hifjord.discover", return_value=speakers), \
                 patch("builtins.print"):
-            (Path(home) / "cliraop").touch()
             (Path(home) / "player/credentials").mkdir(parents=True)
             (Path(home) / "player/credentials/api_key").write_text("test key")
             hf.save(Path(home) / "config.json", {"name": "Old", "speaker": "Amp", "level": 9, "key": "k"})
