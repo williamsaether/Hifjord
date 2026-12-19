@@ -34,6 +34,28 @@ while processObject(pid) == 0 {
   usleep(50_000)
 }
 
+// Without an answer macOS can deliver silence and never ask. It has no public call for asking, so use the system's own.
+func askPermission() {
+  typealias Check = @convention(c) (CFString, CFDictionary?) -> Int32
+  typealias Request = @convention(c) (CFString, CFDictionary?, @escaping @convention(block) (Bool) -> Void) -> Void
+  let service = "kTCCServiceAudioCapture" as CFString
+  guard let library = dlopen("/System/Library/PrivateFrameworks/TCC.framework/TCC", RTLD_NOW),
+    let check = dlsym(library, "TCCAccessPreflight"), let request = dlsym(library, "TCCAccessRequest") else { return }
+  if unsafeBitCast(check, to: Check.self)(service, nil) == 0 { return }
+  FileHandle.standardError.write(Data("Hifjord audio: waiting for permission\n".utf8))
+  let answered = DispatchSemaphore(value: 0)
+  var allowed = false
+  unsafeBitCast(request, to: Request.self)(service, nil) { allowed = $0; answered.signal() }
+  while answered.wait(timeout: .now() + 1) == .timedOut { if !alive() { exit(0) } }
+  if !allowed {
+    FileHandle.standardError.write(Data("Hifjord audio: permission denied\n".utf8))
+    sleep(30)  // Hifjord starts this again, which picks up a change in System Settings.
+    exit(1)
+  }
+  FileHandle.standardError.write(Data("Hifjord audio: permission granted\n".utf8))
+}
+askPermission()
+
 let description = CATapDescription(stereoMixdownOfProcesses: [processObject(pid)])
 description.isPrivate = true
 description.name = "Hifjord"
