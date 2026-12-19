@@ -1,0 +1,87 @@
+diff --git a/src/cliraop.c b/src/cliraop.c
+index 0cb8e3c..6fbd74f 100644
+--- a/src/cliraop.c
++++ b/src/cliraop.c
+@@ -73,6 +73,7 @@ static int print_usage(char *argv[])
+ 			   "\t[-p <port number>]\n"
+ 			   "\t[-v <volume> (0-100)]\n"
+ 			   "\t[-l <latency> (frames]\n"
++			   "\t[-c <descriptor>] (read song information from this open descriptor)\n"
+ 			   "\t[-w <wait>]  (start after <wait> milliseconds)\n"
+ 			   "\t[-n <start>] (start at NTP <start> + <wait>)\n"
+ 			   "\t[-nf <start>] (start at NTP in <file> + <wait>)\n"
+@@ -156,6 +157,38 @@ static void close_platform(bool interactive) {
+ 	cross_ssl_free();
+ }
+ 
++#if !WIN
++/*----------------------------------------------------------------------------*/
++// Hifjord: one command per line on a separate descriptor, fields split by tabs.
++//   song <title> <artist> <album>
++//   progress <elapsed ms> <duration ms>
++static void read_control(struct raopcl_s *raopcl, int fd) {
++	static char line[1024];
++	static size_t len;
++	char c;
++
++	while (read(fd, &c, 1) == 1) {
++		if (c != '\n') {
++			if (len < sizeof(line) - 1) line[len++] = c;
++			continue;
++		}
++		line[len] = '\0';
++		len = 0;
++
++		char *next = line, *field[4] = { "", "", "", "" };
++		for (int i = 0; i < 4 && next; i++) field[i] = strsep(&next, "\t");
++
++		if (!strcmp(field[0], "song")) {
++			// the library builds the message in 1024 bytes without checking
++			for (int i = 1; i < 4; i++) if (strlen(field[i]) > 250) field[i][250] = '\0';
++			raopcl_set_daap(raopcl, 3, "minm", 's', field[1], "asar", 's', field[2], "asal", 's', field[3]);
++		} else if (!strcmp(field[0], "progress")) {
++			raopcl_set_progress_ms(raopcl, strtoul(field[1], NULL, 10), strtoul(field[2], NULL, 10));
++		}
++	}
++}
++#endif
++
+ /*----------------------------------------------------------------------------*/
+ /*																			  */
+ /*----------------------------------------------------------------------------*/
+@@ -170,7 +203,7 @@ int main(int argc, char *argv[]) {
+ 		char *name;
+ 		struct in_addr addr;
+ 	} player = { 0 };
+-	int infile;
++	int infile, control = -1;
+ 	uint8_t *buf;
+ 	int i, n = -1, level = 2;
+ 	enum {STOPPED, PAUSED, PLAYING } status;
+@@ -195,6 +228,8 @@ int main(int argc, char *argv[]) {
+ 			port=atoi(argv[++i]);
+ 		} else if (!strcmp(argv[i],"-v")) {
+ 			volume=atoi(argv[++i]);
++		} else if (!strcmp(argv[i],"-c")) {
++			control = atoi(argv[++i]);
+ 		} else if (!strcmp(argv[i],"-w")) {
+ 			wait=atoi(argv[++i]);
+ 		} else if(!strcmp(argv[i],"-l")) {
+@@ -328,9 +363,17 @@ int main(int argc, char *argv[]) {
+ 
+ 	buf = malloc(DEFAULT_FRAMES_PER_CHUNK * 4);
+ 	
++#if !WIN
++	if (control >= 0) fcntl(control, F_SETFL, O_NONBLOCK);
++#endif
++
+ 	do {
+ 		uint64_t playtime, now;
+ 
++#if !WIN
++		if (control >= 0) read_control(raopcl, control);
++#endif
++
+ 		now = raopcl_get_ntp(NULL);
+ 
+ 		if (now - last > MS2NTP(1000)) {

@@ -1,0 +1,46 @@
+name: Sender
+on:
+  push:
+    paths: [Server/sender/**, .github/workflows/sender.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: aarch64, prefix: aarch64-linux-gnu}
+          - {arch: arm, prefix: arm-linux-gnueabihf}
+          - {arch: x86_64, prefix: x86_64-linux-gnu}
+    runs-on: ubuntu-latest
+    container: debian:bullseye  # Old enough for the C library on every supported system.
+    timeout-minutes: 20
+    steps:
+      - run: apt-get update && apt-get install -y --no-install-recommends git ca-certificates file g++-${{ matrix.arch == 'x86_64' && 'x86-64-linux-gnu' || matrix.prefix }}
+      - uses: actions/checkout@v4
+      - run: sh Server/sender/build.sh airplay-sender-linux-${{ matrix.arch }} linux ${{ matrix.arch }}
+        env:
+          CC: ${{ matrix.prefix }}-gcc
+          CXX: ${{ matrix.prefix }}-g++
+      - run: file airplay-sender-* && sha256sum airplay-sender-*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}
+          path: airplay-sender-*
+          if-no-files-found: error
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh Server/sender/build.sh airplay-sender-macos-arm64 macos arm64
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "13.0"
+      - run: shasum -a 256 airplay-sender-*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64
+          path: airplay-sender-*
+          if-no-files-found: error
