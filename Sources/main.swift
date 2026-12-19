@@ -19,6 +19,7 @@ import AppKit
   var choices: [Endpoint] {
     Endpoint.list(local: outputs(), names: discovery.names, favorites: favorites)
   }
+  var watch = RouteWatch()
   var track = ""
 
   func applicationDidFinishLaunching(_ notification: Notification) {
@@ -27,6 +28,7 @@ import AppKit
     bar.button?.title = " SJ"
     menu.delegate = self
     bar.menu = menu
+    monitorOutput()
     discovery.start()
     if let id = prefs.string(forKey: "destination"), let label = prefs.string(forKey: "label") {
       target = Endpoint(id: id, label: label, device: id.hasPrefix("mac:") ? 0 : nil)
@@ -76,6 +78,11 @@ import AppKit
     if !previousOutput.isEmpty && previousOutput != outputName() {
       item("Return to " + previousOutput, #selector(restore))
     }
+    if !selected.isEmpty {
+      item("Pause on output change", #selector(protectOutput))
+      menu.items.last?.state = prefs.bool(forKey: "guardOutput") ? .on : .off
+    }
+    item("Check connection…", #selector(checkConnection))
     item("Sound settings…", #selector(sound))
     menu.addItem(.separator())
     let players = submenu("Player · " + player.rawValue, "music.note")
@@ -254,6 +261,7 @@ import AppKit
     refresh()
   }
   func disable() {
+    watch = RouteWatch()
     track = ""
     enabled = false
     session = Session()
@@ -336,6 +344,7 @@ import AppKit
     else { return }
     perform {
       self.message = ""
+      if cmd == .off { self.watch = RouteWatch() }
       if cmd == .off || cmd == .on { self.session = Session() }
       if cmd == .on {
         _ = try await self.receiver.wake()
@@ -365,6 +374,7 @@ import AppKit
     Task {
       defer { busy = false }
       if await choose(e) {
+        armIfConnected()
         if previous != e.label { previousOutput = previous }
         message = ""
       } else {
@@ -385,6 +395,7 @@ import AppKit
     }
     if outputName() != name { previousOutput = outputName() }
     if await selectSound(name) {
+      armIfConnected()
       message = "Mac audio routed to receiver"
     } else {
       message = "Select \(name) in Control Center → Sound"
@@ -396,6 +407,8 @@ import AppKit
   }
   func tick() async {
     guard !configuring else { return }
+    handleChange()
+    if !busy && watch.expected == nil { armIfConnected() }
     if sleepTimer.consume(at: Date()) {
       if playing() == true { execute("pause") }
     }
@@ -437,6 +450,7 @@ import AppKit
         playing() == false, outputName() == name
       {
         session = Session()
+        watch = RouteWatch()
         try await receiver.send(.off)
         message = "Idle standby requested"
         if outputName() == name && !previousOutput.isEmpty { _ = await selectSound(previousOutput) }

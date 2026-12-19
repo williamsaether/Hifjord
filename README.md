@@ -18,6 +18,12 @@ open .build/SoundJetty.app
 3. Under **Player**, choose Spotify or Music. Open the player, allow Automation when prompted, then try the transport controls or adjust player volume in five-point steps.
 4. Choose **Sleep timer** to pause the selected app after 15, 30, 45, 60 or 90 minutes. Changing players or quitting cancels the timer. If the Mac sleeps, the timer runs when it wakes.
 
+## When a speaker goes quiet
+
+**Check connection…** compares the selected destination with the Mac’s actual output and reads the player’s state and volume. It also checks power, input, mute and the AirPlay display for the optional receiver. These are status checks. No microphone, recording or test sound is involved.
+
+**Pause on output change** is optional. Turn it on with the player open and the desired output connected, or connect through SoundJetty afterwards. Once armed, leaving that output outside SoundJetty pauses the selected player and stops automatic routing. This includes manual changes in Control Center. It reacts after macOS reports the change, so a brief sound can escape. Reconnect through SoundJetty to rearm. The preference persists across launches.
+
 ## Follow playback
 
 **Follow Spotify** or **Follow Music** switches to your selected destination when playback starts. The menu shows the current track and artist while following. The dot beside SJ means automation is on. It checks the selected player every three seconds and prevents idle system sleep. Keep a laptop lid open. Switching players or destinations turns off following.

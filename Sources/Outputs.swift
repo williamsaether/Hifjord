@@ -98,3 +98,13 @@ struct SleepTimer {
     return true
   }
 }
+
+// Arm only after the destination was confirmed. A route change ends this watch.
+struct RouteWatch {
+  var expected: String?
+  mutating func lost(_ actual: String) -> Bool {
+    guard let expected, !expected.isEmpty, actual != expected else { return false }
+    self.expected = nil
+    return true
+  }
+}

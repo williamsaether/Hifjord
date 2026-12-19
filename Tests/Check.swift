@@ -35,6 +35,12 @@ import Foundation
     precondition(Endpoint.airName("112233AABBCC@Loft", type: "_raop._tcp.") == "Loft")
     precondition(Endpoint.airName("Live@Home", type: "_raop._tcp.") == "Live@Home")
     let now = Date()
+    var watch = RouteWatch()
+    precondition(!watch.lost("Speakers"))
+    watch.expected = "Study"
+    precondition(!watch.lost("Study"))
+    precondition(watch.lost("Speakers"))
+    precondition(!watch.lost("Speakers"))
     var timer = SleepTimer(deadline: now)
     precondition(!timer.consume(at: now.addingTimeInterval(-1)))
     precondition(timer.consume(at: now))
