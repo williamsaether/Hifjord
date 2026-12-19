@@ -10,13 +10,29 @@ import AppKit
   var session = Session()
   var activity: NSObjectProtocol?
   var previousOutput = ""
+  let discovery = Discovery()
+  var target: Endpoint?
+  var sleepTimer = SleepTimer()
+  var player = Player(rawValue: UserDefaults.standard.string(forKey: "player") ?? "") ?? .spotify
+  var favorites: Set<String> { Set(prefs.stringArray(forKey: "favorites") ?? []) }
+  var selected: String { target?.label ?? name }
+  var choices: [Endpoint] {
+    Endpoint.list(local: outputs(), names: discovery.names, favorites: favorites)
+  }
+  var track = ""
+
   func applicationDidFinishLaunching(_ notification: Notification) {
     bar.button?.image = NSImage(
       systemSymbolName: "waveform.circle.fill", accessibilityDescription: "SoundJetty")
     bar.button?.title = " SJ"
     menu.delegate = self
     bar.menu = menu
-    if receiver.ip.isEmpty { configure() } else { refresh() }
+    discovery.start()
+    if let id = prefs.string(forKey: "destination"), let label = prefs.string(forKey: "label") {
+      target = Endpoint(id: id, label: label, device: id.hasPrefix("mac:") ? 0 : nil)
+    } else if !receiver.ip.isEmpty {
+      refresh()
+    }
     Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { _ in
       Task { @MainActor in await self.tick() }
     }
@@ -27,28 +43,189 @@ import AppKit
   }
   func menuNeedsUpdate(_ menu: NSMenu) {
     menu.removeAllItems()
-    item("SoundJetty   •   " + (name.isEmpty ? "Setup" : name))
-    item(info)
+    if let target, let current = choices.first(where: { $0.id == target.id }) {
+      self.target = current
+    }
+    item("SoundJetty    ·    " + (selected.isEmpty ? "Choose an output" : selected))
     item("Mac output   ·   " + outputName())
-    if !message.isEmpty { item(message) }
-    if session.idleSince != nil { item("Standby timer active · 15 min") }
+    if target == nil && !name.isEmpty { item(info) }
+    if busy { item("Connecting…") } else if !message.isEmpty { item(message) }
+    if session.idleSince != nil { item("Idle standby pending") }
     menu.addItem(.separator())
-    item(enabled ? "Disable Spotify automation" : "Enable Spotify automation", #selector(toggle))
-    item("Open Spotify", #selector(spotify))
-    item("Wake and route Mac audio", #selector(route))
+    let outputMenu = submenu("Choose output", "hifispeaker.2")
+    if !receiver.ip.isEmpty {
+      option(
+        outputMenu, "Marantz with hardware controls", #selector(pick(_:)), "receiver", target == nil
+      )
+      outputMenu.addItem(.separator())
+    }
+    for e in choices {
+      let title = (favorites.contains(e.id) ? "★  " : "") + e.label
+      option(outputMenu, title, #selector(pick(_:)), e.id, target?.id == e.id)
+      outputMenu.items.last?.image = NSImage(
+        systemSymbolName: e.device == nil ? "airplayaudio" : "speaker.wave.2",
+        accessibilityDescription: nil)
+    }
+    if let target {
+      item(
+        favorites.contains(target.id) ? "Remove from favorites" : "Pin this output", #selector(pin))
+    }
+    if !selected.isEmpty {
+      item(target == nil ? "Wake and connect" : "Connect to " + selected, #selector(route))
+    }
+    if !previousOutput.isEmpty && previousOutput != outputName() {
+      item("Return to " + previousOutput, #selector(restore))
+    }
     item("Sound settings…", #selector(sound))
     menu.addItem(.separator())
-    for (key, title) in [
-      ("on", "Power on"), ("off", "Standby"), ("down", "Volume −"), ("up", "Volume +"),
-      ("mute", "Mute"), ("unmute", "Unmute"),
+    let players = submenu("Player · " + player.rawValue, "music.note")
+    for p in Player.allCases {
+      option(players, p.rawValue, #selector(changePlayer(_:)), p.rawValue, player == p)
+    }
+    if !track.isEmpty { item(String(track.prefix(55))) }
+    item("Open " + player.rawValue, #selector(openPlayer))
+    for (title, cmd, symbol) in [
+      ("Previous", "previous track", "backward.fill"),
+      ("Play / Pause", "playpause", "playpause.fill"), ("Next", "next track", "forward.fill"),
     ] {
-      item(title, #selector(control(_:)))
-      menu.items.last?.representedObject = key
+      item(title, #selector(transport(_:)))
+      menu.items.last?.representedObject = cmd
+      menu.items.last?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+    }
+    let volume = submenu("Player volume", "speaker.wave.2")
+    option(volume, "Lower by 5%", #selector(level(_:)), "-5", false)
+    option(volume, "Raise by 5%", #selector(level(_:)), "5", false)
+    let timer = submenu(
+      sleepTimer.deadline.map { "Pause at " + $0.formatted(date: .omitted, time: .shortened) }
+        ?? "Sleep timer", "moon")
+    for mins in [15, 30, 45, 60, 90] {
+      option(timer, "\(mins) minutes", #selector(schedule(_:)), String(mins), false)
+    }
+    if sleepTimer.deadline != nil {
+      option(timer, "Cancel timer", #selector(schedule(_:)), "0", false)
+    }
+    if !selected.isEmpty {
+      item(enabled ? "Disable automatic routing" : "Follow " + player.rawValue, #selector(toggle))
     }
     menu.addItem(.separator())
-    item("Refresh status", #selector(refresh))
-    item("Receiver address…", #selector(configure))
+    if target == nil && !name.isEmpty {
+      let controls = submenu("Receiver controls", "power")
+      for (key, title) in [
+        ("on", "Power on"), ("off", "Standby"), ("down", "Volume −"), ("up", "Volume +"),
+        ("mute", "Mute"), ("unmute", "Unmute"),
+      ] {
+        option(controls, title, #selector(control(_:)), key, false)
+      }
+      item("Refresh status", #selector(refresh))
+    }
+    item("Set up Marantz controls…", #selector(configure))
     item("Quit SoundJetty", #selector(quit))
+  }
+  func submenu(_ title: String, _ symbol: String) -> NSMenu {
+    item(title)
+    let m = NSMenu(title: title)
+    menu.items.last?.submenu = m
+    menu.items.last?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+    return m
+  }
+  func option(_ m: NSMenu, _ title: String, _ action: Selector, _ value: String, _ checked: Bool) {
+    let i = m.addItem(withTitle: title, action: action, keyEquivalent: "")
+    i.target = self
+    i.representedObject = value
+    i.state = checked ? .on : .off
+  }
+  func clearTarget() {
+    disable()
+    target = nil
+    previousOutput = ""
+    message = ""
+    prefs.removeObject(forKey: "destination")
+    prefs.removeObject(forKey: "label")
+  }
+  @objc func pick(_ sender: NSMenuItem) {
+    guard !busy, let id = sender.representedObject as? String else { return }
+    if id == "receiver" {
+      clearTarget()
+      refresh()
+      return
+    }
+    guard let e = choices.first(where: { $0.id == id }) else {
+      message = "Output no longer available"
+      return
+    }
+    clearTarget()
+    target = e
+    prefs.set(e.id, forKey: "destination")
+    prefs.set(e.label, forKey: "label")
+    route()
+  }
+  @objc func pin() {
+    guard let target else { return }
+    var ids = favorites
+    if !ids.insert(target.id).inserted { ids.remove(target.id) }
+    prefs.set(Array(ids), forKey: "favorites")
+  }
+  @objc func restore() {
+    guard !busy, !previousOutput.isEmpty else { return }
+    let old = previousOutput
+    if let e = choices.first(where: { $0.label == old }) {
+      clearTarget()
+      target = e
+      prefs.set(e.id, forKey: "destination")
+      prefs.set(e.label, forKey: "label")
+      route()
+    } else {
+      message = "Previous output unavailable"
+    }
+  }
+  @objc func changePlayer(_ sender: NSMenuItem) {
+    guard !busy, let key = sender.representedObject as? String, let next = Player(rawValue: key),
+      next != player
+    else { return }
+    disable()
+    sleepTimer = SleepTimer()
+    player = next
+    track = ""
+    message = ""
+    prefs.set(key, forKey: "player")
+  }
+  @objc func schedule(_ sender: NSMenuItem) {
+    guard let key = sender.representedObject as? String, let minutes = Int(key) else { return }
+    if minutes > 0 && playing() == nil {
+      message = "Open the player and allow Automation first"
+      return
+    }
+    sleepTimer.deadline = minutes > 0 ? Date().addingTimeInterval(Double(minutes) * 60) : nil
+    message = ""
+  }
+  @objc func level(_ sender: NSMenuItem) {
+    guard let delta = Int(sender.representedObject as? String ?? ""),
+      let old = execute("return sound volume")?.int32Value
+    else { return }
+    let next = min(100, max(0, Int(old) + delta))
+    execute("set sound volume to \(next)")
+    if let now = execute("return sound volume")?.int32Value {
+      message = "\(player.rawValue) volume · \(now)%"
+    }
+  }
+  @objc func transport(_ sender: NSMenuItem) {
+    guard let cmd = sender.representedObject as? String else { return }
+    _ = execute(cmd)
+  }
+  @discardableResult func execute(_ cmd: String) -> NSAppleEventDescriptor? {
+    guard !NSRunningApplication.runningApplications(withBundleIdentifier: player.bundle).isEmpty
+    else {
+      message = "Open " + player.rawValue + " first"
+      return nil
+    }
+    var error: NSDictionary?
+    let script = NSAppleScript(source: "tell application id \"\(player.bundle)\" to \(cmd)")
+    let result = script?.executeAndReturnError(&error)
+    if error != nil {
+      message = "Check " + player.rawValue + " access in Privacy & Security → Automation"
+      return nil
+    }
+    return result
   }
   @objc func quit() { NSApp.terminate(nil) }
   @objc func configure() {
@@ -70,13 +247,14 @@ import AppKit
       message = "Enter a private IPv4 address"
       return
     }
-    disable()
+    clearTarget()
     name = ""
     receiver = Receiver(ip: ip)
     prefs.set(ip, forKey: "host")
     refresh()
   }
   func disable() {
+    track = ""
     enabled = false
     session = Session()
     lastPlaying = false
@@ -93,14 +271,16 @@ import AppKit
       message = "Automation off"
       return
     }
-    guard !name.isEmpty else {
+    guard !selected.isEmpty else {
       configure()
       return
     }
     let alert = NSAlert()
-    alert.messageText = "Follow Spotify on this Mac?"
+    alert.messageText = "Follow " + player.rawValue + " on this Mac?"
     alert.informativeText =
-      "Playback can wake the receiver and route all Mac sound to it. After 15 minutes paused, SoundJetty can put a receiver it woke into standby. Keep the lid open. Only enable this on a shared speaker you intend to use."
+      target != nil
+      ? "Playback will switch all Mac audio to " + selected + ". Keep your Mac awake."
+      : "Playback can wake the receiver and route all Mac sound to it. After 15 minutes paused, SoundJetty can put a receiver it woke into standby. Keep the lid open. Only enable this on a shared speaker you intend to use."
     alert.addButton(withTitle: "Enable")
     alert.addButton(withTitle: "Cancel")
     NSApp.activate(ignoringOtherApps: true)
@@ -108,15 +288,15 @@ import AppKit
     enabled = true
     bar.button?.title = " SJ •"
     activity = ProcessInfo.processInfo.beginActivity(
-      options: [.idleSystemSleepDisabled], reason: "Listen for Spotify playback")
-    message = "Waiting for Spotify on this Mac"
-    spotify()
+      options: [.idleSystemSleepDisabled], reason: "Follow playback")
+    message = "Waiting for " + player.rawValue + " on this Mac"
+    openPlayer()
   }
-  @objc func spotify() {
-    if let u = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.spotify.client") {
+  @objc func openPlayer() {
+    if let u = NSWorkspace.shared.urlForApplication(withBundleIdentifier: player.bundle) {
       NSWorkspace.shared.open(u)
     } else {
-      message = "Install Spotify for Mac"
+      message = "Install " + player.rawValue
     }
   }
   @objc func sound() {
@@ -124,18 +304,9 @@ import AppKit
       URL(string: "x-apple.systempreferences:com.apple.Sound-Settings.extension")!)
   }
   func playing() -> Bool? {
-    guard
-      !NSRunningApplication.runningApplications(withBundleIdentifier: "com.spotify.client").isEmpty
+    guard !NSRunningApplication.runningApplications(withBundleIdentifier: player.bundle).isEmpty
     else { return nil }
-    var error: NSDictionary?
-    let script = NSAppleScript(
-      source: "tell application id \"com.spotify.client\" to return player state is playing")
-    let result = script?.executeAndReturnError(&error)
-    if error != nil {
-      message = "Allow Spotify in Privacy & Security → Automation"
-      return nil
-    }
-    return result?.booleanValue
+    return execute("return player state is playing")?.booleanValue
   }
   func display(_ s: Status) {
     info = s.on ? "\(s.input)   ·   \(s.volume) dB" + (s.muted ? "   ·   muted" : "") : "Standby"
@@ -181,7 +352,28 @@ import AppKit
     }
   }
   @objc func route() {
-    perform { try await self.connect(automatic: false) }
+    if let target {
+      switchOutput(target)
+    } else {
+      perform { try await self.connect(automatic: false) }
+    }
+  }
+  func switchOutput(_ e: Endpoint) {
+    guard !busy else { return }
+    busy = true
+    let previous = outputName()
+    Task {
+      defer { busy = false }
+      if await choose(e) {
+        if previous != e.label { previousOutput = previous }
+        message = ""
+      } else {
+        message = "Select " + e.label + " in Control Center → Sound"
+        if e.device == nil && !enabled && !AXIsProcessTrusted() {
+          _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+        }
+      }
+    }
   }
   func connect(automatic: Bool) async throws {
     message = "Waiting for receiver…"
@@ -203,17 +395,33 @@ import AppKit
     }
   }
   func tick() async {
-    guard enabled, !busy, !configuring else { return }
+    guard !configuring else { return }
+    if sleepTimer.consume(at: Date()) {
+      if playing() == true { execute("pause") }
+    }
+    guard enabled, !busy else { return }
     let active = playing()
     guard let active else {
+      track = ""
       session = Session()
       lastPlaying = false
       return
     }
+    if !active {
+      track = ""
+    } else if let title = execute(
+      "return name of current track & \"  ·  \" & artist of current track")?.stringValue
+    {
+      track = title
+    }
     let start = active && !lastPlaying
     lastPlaying = active
     if start {
-      perform { try await self.connect(automatic: true) }
+      if let target {
+        switchOutput(target)
+      } else {
+        perform { try await self.connect(automatic: true) }
+      }
       return
     }
     guard session.owned else { return }

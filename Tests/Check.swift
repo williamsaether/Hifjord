@@ -27,6 +27,21 @@ import Foundation
     precondition(!s.update(playing: false, now: 913, stillOurs: false) && !s.owned)
     s = Session(owned: true, idleSince: 0)
     precondition(!s.update(playing: nil, now: 901, stillOurs: true) && !s.owned)
-    print("Address, status and idle policy checks passed")
+    let local = Endpoint(id: "mac:fake", label: "Desk", device: 1)
+    let results = Endpoint.list(
+      local: [local], names: ["Office", "Desk", "Office", "", "Attic"], favorites: ["air:Office"])
+    precondition(results.map(\.label) == ["Office", "Attic", "Desk"])
+    precondition(results.last == local)
+    precondition(Endpoint.airName("112233AABBCC@Loft", type: "_raop._tcp.") == "Loft")
+    precondition(Endpoint.airName("Live@Home", type: "_raop._tcp.") == "Live@Home")
+    let now = Date()
+    var timer = SleepTimer(deadline: now)
+    precondition(!timer.consume(at: now.addingTimeInterval(-1)))
+    precondition(timer.consume(at: now))
+    precondition(!timer.consume(at: now.addingTimeInterval(1)))
+    timer.deadline = now
+    timer.deadline = nil
+    precondition(!timer.consume(at: now))
+    print("Address, status, idle policy, discovery, favorites and timer checks passed")
   }
 }

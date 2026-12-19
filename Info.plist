@@ -5,10 +5,11 @@
 <key>CFBundleExecutable</key><string>SoundJetty</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>SoundJetty.icns</string>
-<key>CFBundleVersion</key><string>1</string>
-<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>CFBundleVersion</key><string>2</string>
+<key>CFBundleShortVersionString</key><string>0.2.0</string>
 <key>LSUIElement</key><true/>
-<key>NSLocalNetworkUsageDescription</key><string>Read receiver status and send power, mute and volume commands to your Marantz.</string>
-<key>NSAppleEventsUsageDescription</key><string>Check whether Spotify is playing so SoundJetty can wake your stereo and manage standby.</string>
+<key>NSBonjourServices</key><array><string>_airplay._tcp</string><string>_raop._tcp</string></array>
+<key>NSLocalNetworkUsageDescription</key><string>Discover AirPlay outputs and control an optional Marantz receiver.</string>
+<key>NSAppleEventsUsageDescription</key><string>Read playback status and track details, control playback and pause at your sleep timer.</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict></plist>
