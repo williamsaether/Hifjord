@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>com.bysaether.SoundJetty</string>
+<key>CFBundleName</key><string>SoundJetty</string>
+<key>CFBundleExecutable</key><string>SoundJetty</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleIconFile</key><string>SoundJetty.icns</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>LSUIElement</key><true/>
+<key>NSLocalNetworkUsageDescription</key><string>Read receiver status and send power, mute and volume commands to your Marantz.</string>
+<key>NSAppleEventsUsageDescription</key><string>Check whether Spotify is playing so SoundJetty can wake your stereo and manage standby.</string>
+<key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+</dict></plist>

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="296" viewBox="0 0 1080 296">
+<rect width="1080" height="296" rx="24" fill="#092a37"/>
+<g opacity=".18" stroke="#72efd2" fill="none" stroke-width="2">
+<path id="wave" d="M680 320Q890 -70 1140 135"/>
+<use href="#wave" y="24"/><use href="#wave" y="48"/><use href="#wave" y="72"/><use href="#wave" y="96"/><use href="#wave" y="120"/><use href="#wave" y="144"/><use href="#wave" y="168"/>
+</g><g transform="translate(28 20) scale(.5)">
+<circle cx="353" cy="145" r="43" fill="#ff895e"/>
+<path d="M108 237v38m60-104v170m60-221v272m60-155v72q0 77-60 83M348 245v41m60-67v46" fill="none" stroke="#72efd2" stroke-width="32" stroke-linecap="round"/></g>
+<g font-family="Helvetica,Arial,sans-serif"><text x="295" y="162" font-size="100" font-weight="700" letter-spacing="-5" fill="#fffaf0">SoundJetty</text><text x="302" y="214" font-size="25" fill="#72efd2">Marantz controls for the Mac menu bar</text></g></svg>
