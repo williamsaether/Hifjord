@@ -22,5 +22,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libasound2t64 libatomic1
       - if: runner.os == 'macOS'
         run: brew install go-librespot
+      - if: runner.os == 'Windows'
+        run: C:\msys64\usr\bin\bash -lc "pacman -S --noconfirm --needed mingw-w64-x86_64-libvorbis mingw-w64-x86_64-flac mingw-w64-x86_64-mpg123"
       - run: python -m unittest test_hifjord
       - run: python smoke.py

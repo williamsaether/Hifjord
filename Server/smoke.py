@@ -16,7 +16,8 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as home:
     key = json.loads((Path(home) / "config.json").read_text())["key"]
     server = subprocess.Popen([sys.executable, script], env=env)
     try:
-        for _ in range(120):
+        end = time.monotonic() + 90
+        while time.monotonic() < end:
             if server.poll() is not None:
                 sys.exit("Hifjord stopped early")
             try:

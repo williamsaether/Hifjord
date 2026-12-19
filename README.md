@@ -37,7 +37,11 @@ On newer Debian and Ubuntu releases the sound library is called `libasound2t64`.
 
 **Mac:** run `brew install go-librespot` first, then the same commands from `git clone`.
 
-**Windows:** install Python from python.org, download this repository, open a terminal in `Server`, then run `py hifjord.py setup` and `py hifjord.py`.
+**Windows**
+
+1. Install Python from python.org and [MSYS2](https://www.msys2.org) in its default folder. The Spotify player needs audio libraries from MSYS2.
+2. Open MSYS2 and run `pacman -S mingw-w64-x86_64-libvorbis mingw-w64-x86_64-flac mingw-w64-x86_64-mpg123`.
+3. Download this repository, open a terminal in `Server`, then run `py hifjord.py setup` and `py hifjord.py`.
 
 Setup lists the AirPlay receivers it finds and asks for a starting volume. **Start low.** Then open Spotify on your phone, tap the devices button and choose the receiver.
 

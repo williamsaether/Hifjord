@@ -49,7 +49,7 @@ ENGINE_SHA = {
     "linux_arm64": "eb479598e2fc42654c10541621bb4762d20f3af751d9fe528836b63faa0a6444",
     "linux_armv6": "ad373b8a3d20692c423ba9270af7584c4d643ba15efe357a8367210bdba2e455",
     "linux_armv6_rpi": "78b5ce590013c8823390bd00b8cc3bafd1346fc672768a95e04afdcfdc4c1b66",
-    "linux_x86_64": "e6998d8b8f37d859f649677f67559988e6a1bef858b7ed16a1efb9cb2e6c817e",
+    "linux_x86_64": "e6998d8b8f37d759f649677f67559988e6a1bef858b7ed16a1efb9cb2e6c817e",
     "windows_amd64": "3ba53d18bc9bdd629dda06713956e7b9f034ac9f041ea0e45f17e40ca907d03d",
 }
 SENDER = "https://raw.githubusercontent.com/philippe44/libraop/3f3cda56d0c0293678009af8fc331c4eb0cee445/bin/cliraop-"
@@ -197,7 +197,7 @@ def discover(seconds=3):
         sock.settimeout(0.3)
         asked = 0
         while time.monotonic() < end:
-            if time.monotonic() - asked > 0.9:
+            if not asked or time.monotonic() - asked > 0.9:
                 asked = time.monotonic()
                 wanted = [(RAOP, 12)]
                 for (name, kind), value in found.items():
@@ -208,8 +208,12 @@ def discover(seconds=3):
                 for name, kind in wanted:
                     labels = [name[:-len(RAOP) - 1]] + RAOP.split(".") if name.endswith("." + RAOP) else name.split(".")
                     question = b"".join(bytes([len(p)]) + p for p in (label.encode()[:63] for label in labels))
-                    sock.sendto(struct.pack(">6H", 0, 0, 1, 0, 0, 0) + question + struct.pack(">BHH", 0, kind, 0x8001),
-                                ("224.0.0.251", 5353))
+                    packet = struct.pack(">6H", 0, 0, 1, 0, 0, 0) + question + struct.pack(">BHH", 0, kind, 0x8001)
+                    try:
+                        sock.sendto(packet, ("224.0.0.251", 5353))
+                    except OSError as error:  # No network, or macOS has not allowed local network access.
+                        print("Cannot search the network:", error)
+                        return {}
             try:
                 for name, kind, value in read_records(sock.recv(9000)):
                     found[(name, kind) if kind != 12 else (value, 12)] = value
@@ -322,6 +326,8 @@ class Engine:
 
     def supervise(self, now):
         if (self.process is None or self.process.poll() is not None) and now >= self.retry:
+            if self.process:
+                print("Hifjord: the Spotify player stopped, code", self.process.returncode, flush=True)
             self.retry = now + 15
             self.process = subprocess.Popen(self.command)
 
@@ -613,8 +619,13 @@ def ask(question, default):
 
 def check_starts(program):
     """Catch missing system libraries during setup instead of at the first song."""
-    if subprocess.run([str(program), "--help"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 127:
+    code = subprocess.run([str(program), "--help"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+    if code == 127:
         raise ValueError("A system library is missing. Run: sudo apt install libatomic1 libasound2, then run setup again.")
+    if code & 0xFFFFFFFF == 0xC0000135:  # Windows could not find a DLL.
+        raise ValueError("Audio libraries are missing. Install MSYS2 from msys2.org in its default folder, open it and run:\n"
+                         "  pacman -S mingw-w64-x86_64-libvorbis mingw-w64-x86_64-flac mingw-w64-x86_64-mpg123\n"
+                         "Then run setup again.")
 
 
 def choose_speaker():
@@ -705,6 +716,8 @@ def run():
 
 
 if __name__ == "__main__":
+    if os.name == "nt":  # The Windows player loads its audio libraries from MSYS2.
+        os.environ["PATH"] += r";C:\msys64\mingw64\bin"
     actions = {"setup": setup, "link": lambda: show_link(load()), "run": run}
     try:
         action = actions.get(sys.argv[1] if len(sys.argv) > 1 else "run")
