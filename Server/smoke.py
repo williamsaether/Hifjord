@@ -1,4 +1,4 @@
-"""Set up with default answers, start Hifjord and wait for the real Spotify player. Used by CI."""
+"""Install the real programs with default answers and start Hifjord without a Spotify key. Used by CI."""
 import json
 import os
 import subprocess
@@ -13,7 +13,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as home:
     script = str(Path(__file__).with_name("hifjord.py"))
     subprocess.run([sys.executable, script, "setup"], input="\n" * 8, text=True, env=env, check=True,
                    stdout=subprocess.DEVNULL)  # The output contains the private link.
-    key = json.loads((Path(home) / "config.json").read_text())["key"]
+    key = json.loads((Path(home) / "config.json").read_text())["receivers"][0]["key"]
     server = subprocess.Popen([sys.executable, script], env=env)
     try:
         end = time.monotonic() + 90
@@ -24,14 +24,14 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as home:
                 request = urllib.request.Request("http://127.0.0.1:8090/api/status", b"", {"Authorization": "Bearer " + key})
                 with urllib.request.urlopen(request, timeout=10) as reply:
                     state = json.loads(reply.read())
-                if state["track"].startswith("Choose"):
+                if "key is missing" in state["track"]:
                     print("Ready:", state["track"], "| output:", state["output"])
                     break
             except OSError:
                 pass
             time.sleep(0.5)
         else:
-            sys.exit("The Spotify player did not become ready")
+            sys.exit("Hifjord did not become ready")
     finally:
         server.terminate()
         server.wait()

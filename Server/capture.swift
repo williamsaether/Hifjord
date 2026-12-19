@@ -1,0 +1,87 @@
+// Hifjord audio helper for macOS: captures one process, mutes it on this Mac, and writes
+// 16-bit 44.1 kHz stereo to a pipe. Usage: capture PID PIPE
+import AVFoundation
+import CoreAudio
+
+func fail(_ text: String) -> Never {
+  FileHandle.standardError.write(Data(("Hifjord audio: " + text + "\n").utf8))
+  exit(1)
+}
+
+func check(_ status: OSStatus, _ what: String) {
+  if status != noErr { fail("\(what) failed (\(status))") }
+}
+
+func processObject(_ pid: pid_t) -> AudioObjectID {
+  var pid = pid, object = AudioObjectID(0), size = UInt32(4)
+  var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyTranslatePIDToProcessObject,
+    mScope: kAudioObjectPropertyScopeGlobal, mElement: 0)
+  AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 4, &pid, &size, &object)
+  return object
+}
+
+let arguments = CommandLine.arguments
+guard arguments.count == 3, let pid = pid_t(arguments[1]), pid > 0 else { fail("usage: capture PID PIPE") }
+signal(SIGPIPE, SIG_IGN)
+// Non-blocking: when the reader is behind, drop sound instead of stalling the audio system.
+let pipe = open(arguments[2], O_WRONLY | O_NONBLOCK)
+guard pipe >= 0 else { fail("cannot open the pipe") }
+
+func alive() -> Bool { kill(pid, 0) == 0 }
+// The player only becomes an audio process once it opens its output.
+while processObject(pid) == 0 {
+  if !alive() { exit(0) }
+  usleep(50_000)
+}
+
+let description = CATapDescription(stereoMixdownOfProcesses: [processObject(pid)])
+description.isPrivate = true
+description.name = "Hifjord"
+description.muteBehavior = .muted
+var tap = AudioObjectID(0), device = AudioObjectID(0), proc: AudioDeviceIOProcID?
+check(AudioHardwareCreateProcessTap(description, &tap), "Audio capture")
+var format = AudioStreamBasicDescription(), size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+var address = AudioObjectPropertyAddress(mSelector: kAudioTapPropertyFormat,
+  mScope: kAudioObjectPropertyScopeGlobal, mElement: 0)
+check(AudioObjectGetPropertyData(tap, &address, 0, nil, &size, &format), "Reading the format")
+check(AudioHardwareCreateAggregateDevice([
+  kAudioAggregateDeviceNameKey: "Hifjord capture",
+  kAudioAggregateDeviceUIDKey: "Hifjord." + UUID().uuidString,
+  kAudioAggregateDeviceIsPrivateKey: true,
+  kAudioAggregateDeviceTapListKey: [[kAudioSubTapUIDKey: description.uuid.uuidString]],
+  kAudioAggregateDeviceTapAutoStartKey: false,
+] as CFDictionary, &device), "Opening the capture")
+
+guard let input = AVAudioFormat(streamDescription: &format),
+  let output = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 44100, channels: 2, interleaved: true),
+  let converter = AVAudioConverter(from: input, to: output) else { fail("unsupported audio format") }
+
+let queue = DispatchQueue(label: "capture", qos: .userInteractive)
+check(AudioDeviceCreateIOProcIDWithBlock(&proc, device, queue) { _, data, _, _, _ in
+  guard let source = AVAudioPCMBuffer(pcmFormat: input, bufferListNoCopy: data),
+    let target = AVAudioPCMBuffer(pcmFormat: output,
+      frameCapacity: AVAudioFrameCount(Double(source.frameLength) * 44100 / input.sampleRate) + 64) else { return }
+  var given = false
+  converter.convert(to: target, error: nil) { _, status in
+    status.pointee = given ? .noDataNow : .haveData
+    given = true
+    return source
+  }
+  let bytes = Int(target.frameLength) * 4
+  // Writes up to PIPE_BUF (512 bytes) are all or nothing, so left and right never swap.
+  guard let samples = target.int16ChannelData?[0] else { return }
+  samples.withMemoryRebound(to: UInt8.self, capacity: bytes) { start in
+    var at = 0
+    while at < bytes {
+      let count = min(512, bytes - at)
+      if write(pipe, start + at, count) != count { return }
+      at += count
+    }
+  }
+}, "Starting the capture")
+check(AudioDeviceStart(device, proc), "Starting the capture")
+FileHandle.standardError.write(Data("Hifjord audio: capturing \(Int(input.sampleRate)) Hz\n".utf8))
+while alive() { sleep(1) }
+AudioDeviceStop(device, proc)
+AudioHardwareDestroyAggregateDevice(device)
+AudioHardwareDestroyProcessTap(tap)

@@ -1,5 +1,6 @@
 """Offline checks with a fake receiver. Nothing on the network is touched."""
 import json
+import os
 import socketserver
 import struct
 import tempfile
@@ -48,15 +49,22 @@ class FakeOnkyo(socketserver.StreamRequestHandler):
 
 
 class FakeEngine:
+    problem = ""
+
     def __init__(self):
         self.playing, self.calls = False, []
 
-    def status(self):
-        return {"track": {"name": "Song", "artist_names": ["A", "B"]}, "paused": not self.playing,
-                "stopped": False, "volume": 25, "volume_steps": 50}
+    @property
+    def state(self):
+        return {"logged_in": True, "is_active": True, "status": "playing" if self.playing else "paused",
+                "track": "Song · A, B", "volume": 50, "position": None}
 
-    def call(self, path, body=None):
-        self.calls.append((path, body))
+    def position(self):
+        return 61000
+
+    def send(self, *command):
+        self.calls.append(command)
+        return True
 
 
 def serve(server):
@@ -113,7 +121,7 @@ class Player(unittest.TestCase):
         self.engine.playing = True
         self.server.press("sleep")
         self.server.tick(self.server.deadline)
-        self.assertEqual(self.engine.calls, [("/player/pause", {})])
+        self.assertEqual(self.engine.calls, [("pause",)])
         FakeReceiver.on, self.server.engine = True, None
         self.server.press("sleep")
         self.server.tick(self.server.deadline)
@@ -129,7 +137,8 @@ class Player(unittest.TestCase):
         receiver.send("up")
 
     def test_web(self):
-        server = hf.web(self.server, ("127.0.0.1", 0))
+        other = hf.Server({"name": "Cellar", "key": "c" * 48}, None, FakeEngine())
+        server = hf.web([other, self.server], ("127.0.0.1", 0))
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         base = "http://127.0.0.1:%d" % server.server_port
@@ -155,7 +164,10 @@ class Player(unittest.TestCase):
         self.assertEqual((code, state["details"], state["track"], state["volume"]),
                          (200, "Power on", "Song · A, B", "Player · 50%"))
         post("/api/louder")
-        self.assertEqual(self.engine.calls, [("/player/volume", {"volume": 5, "relative": True})])
+        self.assertEqual(post("/api/status", "c" * 48)[1]["track"], "Song · A, B")
+        self.assertEqual(post("/api/next", "c" * 48)[0], 200)  # Each key reaches only its own receiver.
+        self.assertEqual(other.engine.calls, [("next",)])
+        self.assertEqual(self.engine.calls, [("volume", 55)])
 
     def test_airplay_input_change_still_returns_to_standby(self):
         self.engine.playing = True
@@ -169,19 +181,18 @@ class Player(unittest.TestCase):
         self.assertFalse(FakeReceiver.on)
 
     def test_builds(self):
-        for args, expected in ((("Linux", "armv7l", 32), ("linux_armv6", "linux-arm")),
-                               (("Linux", "aarch64", 32), ("linux_armv6", "linux-arm")),
-                               (("Linux", "aarch64", 64), ("linux_arm64", "linux-aarch64")),
-                               (("Linux", "armv6l", 32), ("linux_armv6_rpi", None)),
-                               (("Windows", "AMD64", 64), ("windows_amd64", None)),
-                               (("Darwin", "arm64", 64), (None, "macos-arm64")),
+        for args, expected in ((("Linux", "armv7l", 32), ("arm32.tar.gz", "linux-arm")),
+                               (("Linux", "aarch64", 32), ("arm32.tar.gz", "linux-arm")),
+                               (("Linux", "aarch64", 64), ("arm64.tar.gz", "linux-aarch64")),
+                               (("Linux", "armv6l", 32), (None, None)),
+                               (("Windows", "AMD64", 64), ("windows_x86_64.zip", None)),
+                               (("Darwin", "arm64", 64), ("osx_arm64.tar.gz", "macos-arm64")),
                                (("Linux", "mips", 32), (None, None))):
             self.assertEqual(hf.builds(*args), expected)
-        for engine, sender in hf.BUILDS.values():
-            self.assertTrue(engine is None or len(hf.ENGINE_SHA[engine]) == 64)
+        for _, sender in hf.BUILDS.values():
             self.assertTrue(sender is None or len(hf.SENDER_SHA[sender]) == 64)
         with self.assertRaises(ValueError):
-            hf.verify(b"tampered", hf.ENGINE_SHA["linux_armv6"])
+            hf.verify(b"tampered", hf.SENDER_SHA["linux-arm"])
 
     def test_discovery_records(self):
         def name(*labels):
@@ -198,17 +209,87 @@ class Player(unittest.TestCase):
         with self.assertRaises(ValueError):
             hf.read_name(b"\xc0\x00", 0)  # A pointer to itself.
 
-    def test_mac_announces_through_the_system(self):
-        with tempfile.TemporaryDirectory() as home, patch("hifjord.HOME", Path(home)), \
-                patch("hifjord.engine_path", return_value="player"):
-            for system, announces in (("Darwin", True), ("Linux", False)):
-                with patch("hifjord.platform.system", return_value=system):
-                    engine = hf.Engine({"name": "Amp", "speaker": ""})
-                settings = json.loads((Path(home) / "player/config.yml").read_text())
-                self.assertEqual(bool(engine.announce), announces)
-                self.assertEqual(settings.get("zeroconf_interfaces_to_advertise"), ["lo0"] if announces else None)
-                if announces:
-                    self.assertIn(str(settings["zeroconf_port"]), engine.announce)
+    def test_player_events(self):
+        with tempfile.TemporaryDirectory() as home, patch("hifjord.HOME", Path(home)):
+            engine = hf.Engine({"name": "Amp", "speaker": "", "slot": 0})
+        song = {"decorations": {"identity": {"name": "Song"}, "creators": [
+            {"entity": {"decorations": {"identity": {"name": "A"}}}}]}}
+        engine.note({"type": "auth_state", "logged_in": False, "is_active": False})
+        self.assertFalse(hf.is_playing(engine.state))
+        engine.note({"type": "playback_state", "status": "playing", "item": song, "volume": 40, "is_active": True,
+                     "position": {"position_ms": 5000, "timestamp_ms": 0, "speed": 0.0}})
+        self.assertTrue(hf.is_playing(engine.state))
+        self.assertEqual((engine.state["track"], engine.position()), ("Song · A", 5000))
+        engine.note({"type": "device_changed", "is_active": False})  # Moved to another device.
+        self.assertFalse(hf.is_playing(engine.state))
+        engine.note({"type": "track_changed", "item": None})
+        self.assertEqual(engine.state["track"], "")
+
+    @unittest.skipIf(os.name == "nt", "Receivers are not supported on Windows")
+    def test_waits_for_the_receiver_before_playing(self):
+        with tempfile.TemporaryDirectory() as home, patch("hifjord.HOME", Path(home)):
+            order = []
+            speaker = hf.Speaker({"speaker": "Amp", "level": 20, "slot": 0}, engine=self.engine)
+            self.addCleanup(os.close, speaker.source)
+            self.engine.send = lambda *command: order.append(command) or True
+            speaker.connect = lambda: order.append("connect") or True
+            speaker.write = lambda data: order.append("ready") or True
+            speaker.begin(176400)
+            self.assertEqual(order, [("pause",), "connect", "ready", ("seek", 59500), ("play",)])
+            order.clear()
+            speaker.connect = lambda: False
+            speaker.begin(0)
+            self.assertEqual(order, [("pause",)])  # Never plays to nobody.
+
+    def test_old_player_is_renewed_when_quiet(self):
+        with tempfile.TemporaryDirectory() as home, patch("hifjord.HOME", Path(home)):
+            engine = hf.Engine({"name": "Amp", "speaker": "", "slot": 0})
+            program = Path(hf.engine_path())
+            program.write_bytes(b"")
+            os.utime(str(program), (0, 0))
+            with patch("hifjord.install_engine") as install:
+                engine.state = {"is_active": True, "status": "playing"}
+                engine.supervise(100)
+                install.assert_not_called()
+                engine.state = None
+                engine.supervise(100)
+                engine.supervise(200)  # A failed update is not repeated at once.
+                install.assert_called_once()
+            self.assertIn("key is missing", engine.problem)
+
+    def test_several_receivers(self):
+        speakers = {n: {"ip": "10.0.0.%d" % i, "port": 5000, "txt": {}} for i, n in enumerate(("Amp", "Boom"), 1)}
+
+        def setup(choice, **extra):
+            answers = dict({"Play music on": choice}, **extra)
+            with patch("hifjord.ask", lambda q, d: next((v for k, v in answers.items() if q.startswith(k)), d)):
+                hf.setup()
+
+        with tempfile.TemporaryDirectory() as home, patch("hifjord.HOME", Path(home)), patch("hifjord.show_link"), \
+                patch("hifjord.install_engine"), patch("hifjord.check_starts"), \
+                patch("hifjord.install_mac_helper"), patch("hifjord.shutil.which"), \
+                patch("hifjord.this_computer", return_value=("x", "y")), patch("hifjord.discover", return_value=speakers), \
+                patch("builtins.print"):
+            (Path(home) / "cliraop").touch()
+            (Path(home) / "player/credentials").mkdir(parents=True)
+            (Path(home) / "player/credentials/api_key").write_text("test key")
+            hf.save(Path(home) / "config.json", {"name": "Old", "speaker": "Amp", "level": 9, "key": "k"})
+            self.assertEqual(hf.load()[0]["slot"], 0)  # The 0.4.0 format still loads.
+            setup("2")
+            self.assertEqual([(c["name"], c["slot"]) for c in hf.load()], [("Old", 0), ("Boom Hifjord", 1)])
+            with self.assertRaises(ValueError):
+                setup("1", Name="Boom Hifjord")
+            setup("1")  # Changing a receiver keeps its place and Spotify login.
+            self.assertEqual([(c["name"], c["slot"]) for c in hf.load()], [("Amp Hifjord", 0), ("Boom Hifjord", 1)])
+            engines = [hf.Engine(c) for c in hf.load()]
+            self.assertEqual([e.folder.name for e in engines], ["player", "player-1"])
+            self.assertTrue((engines[1].folder / "credentials/api_key").exists())  # Asked for only once.
+            self.assertNotEqual(engines[0].command, engines[1].command)
+            hf.remove("Amp Hifjord")
+            self.assertFalse((Path(home) / "player").exists())
+            self.assertEqual([c["slot"] for c in hf.load()], [1])
+            setup("1")
+            self.assertEqual([c["slot"] for c in hf.load()], [0, 1])
 
     def test_addresses(self):
         self.assertTrue(hf.private("192.168.1.2"))

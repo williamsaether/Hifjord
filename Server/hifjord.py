@@ -1,20 +1,25 @@
 #!/usr/bin/env python3
 """Hifjord: makes an older network receiver appear in Spotify Connect.
 
-Spotify app -> this computer -> AirPlay -> receiver. Runs on Linux, Raspberry Pi and macOS.
+Spotify app -> Spotify Soloist on this computer -> AirPlay -> receiver. Runs on Linux, Raspberry
+Pi and macOS.
 On Windows it plays through the computer's own output.
 
-  python3 hifjord.py setup    choose settings, fetch the player, create a private link
-  python3 hifjord.py          run
-  python3 hifjord.py link     show the private link again
+  python3 hifjord.py setup          add a receiver, or change one you already added
+  python3 hifjord.py                run all receivers
+  python3 hifjord.py link           show the private phone links again
+  python3 hifjord.py key            replace the Spotify key
+  python3 hifjord.py remove NAME    forget a receiver and its Spotify login
 """
 import hashlib
+import getpass
 import hmac
 import io
 import ipaddress
 import json
 import os
 import platform
+import plistlib
 import re
 import secrets
 import select
@@ -28,6 +33,7 @@ import tarfile
 import threading
 import time
 import urllib.request
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -44,31 +50,26 @@ COMMANDS = {  # button: Denon/Marantz, MusicCast, eISCP
     "mute": ("MUON", "setMute?enable=true", "AMT01"),
     "unmute": ("MUOFF", "setMute?enable=false", "AMT00"),
 }
-ENGINE = "https://github.com/devgianlu/go-librespot/releases/download/v0.10.8/go-librespot_%s.tar.gz"
-ENGINE_SHA = {
-    "linux_arm64": "eb479598e2fc42654c10541621bb4762d20f3af751d9fe528836b63faa0a6444",
-    "linux_armv6": "ad373b8a3d20692c423ba9270af7584c4d643ba15efe357a8367210bdba2e455",
-    "linux_armv6_rpi": "78b5ce590013c8823390bd00b8cc3bafd1346fc672768a95e04afdcfdc4c1b66",
-    "linux_x86_64": "e6998d8b8f37d759f649677f67559988e6a1bef858b7ed16a1efb9cb2e6c817e",
-    "windows_amd64": "3ba53d18bc9bdd629dda06713956e7b9f034ac9f041ea0e45f17e40ca907d03d",
-}
+# Spotify's own player. It may not be redistributed, stops working 90 days after its build date
+# and has no published checksums, so every computer fetches the current build over HTTPS.
+ENGINE = "https://soloist-builds.spotifycdn.com/soloist_release_"
+KEY_PAGE = "https://developer.spotify.com/dashboard/soloist"
+REFRESH = 30 * 86400
+EXPIRED = 10  # The player's exit code for a build that is too old.
 SENDER = "https://raw.githubusercontent.com/philippe44/libraop/3f3cda56d0c0293678009af8fc331c4eb0cee445/bin/cliraop-"
 SENDER_SHA = {
     "linux-aarch64": "f40fe13c024905943d1fd64154589ba7725accad164bcf5c06e3a05946eaf3e9",
     "linux-arm": "71fd4092f4114243087672ffce0f1d30bb65ccddafc846c02b0f7478b4e63acd",
     "linux-x86_64": "81f9801a0627229b80b8dd362a39df367496cf07bbfcca11743c4da5fa852d10",
     "macos-arm64": "96fbd4f28e694a7231ca73b177fc6330cdd105cdb523431347e00615fae2e0a0",
-    "macos-x86_64": "39b963868d0bddac56a48ba90bcad6d7c8d38fbba262472cef7dc6cb097e7cd5",
 }
 # (system, machine, bits): player build, AirPlay sender build.
 BUILDS = {
-    ("Linux", "arm64", 64): ("linux_arm64", "linux-aarch64"),
-    ("Linux", "armv7", 32): ("linux_armv6", "linux-arm"),
-    ("Linux", "armv6", 32): ("linux_armv6_rpi", None),  # The sender build needs a Pi 2 or newer.
-    ("Linux", "x86_64", 64): ("linux_x86_64", "linux-x86_64"),
-    ("Darwin", "arm64", 64): (None, "macos-arm64"),  # The player comes from Homebrew.
-    ("Darwin", "x86_64", 64): (None, "macos-x86_64"),
-    ("Windows", "x86_64", 64): ("windows_amd64", None),  # Its player cannot hand audio to a sender.
+    ("Linux", "arm64", 64): ("arm64.tar.gz", "linux-aarch64"),
+    ("Linux", "armv7", 32): ("arm32.tar.gz", "linux-arm"),
+    ("Linux", "x86_64", 64): ("x86_64.tar.gz", "linux-x86_64"),
+    ("Darwin", "arm64", 64): ("osx_arm64.tar.gz", "macos-arm64"),
+    ("Windows", "x86_64", 64): ("windows_x86_64.zip", None),  # Sound capture is not built for Windows.
 }
 
 
@@ -87,6 +88,10 @@ def private(ip):
     except ValueError:
         return False
     return any(address in ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+
+
+def player_folder(config):
+    return HOME / ("player-%d" % config["slot"] if config["slot"] else "player")
 
 
 class Receiver:
@@ -230,15 +235,17 @@ def discover(seconds=3):
 class Speaker:
     """Reads audio from the player and sends it to one AirPlay receiver.
 
-    Audio waits in the pipe while the receiver wakes, so the start of a song is kept.
+    The player cannot wait by itself, so it is paused while the receiver wakes and connects.
     """
     GAP = 20  # Seconds of silence before the receiver is released for other uses.
 
-    def __init__(self, config, prepare=lambda: None, report=lambda text: None):
+    def __init__(self, config, prepare=lambda: None, report=lambda text: None, engine=None):
         self.name, self.level = config["speaker"], config["level"]
-        self.prepare, self.report = prepare, report
-        self.pipe = HOME / "player/audio"
+        self.prepare, self.report, self.engine = prepare, report, engine
+        self.pipe = player_folder(config) / "audio"
         self.process, self.address, self.stopping = None, None, False
+        self.since = self.heard = 0
+        self.pipe.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         if not self.pipe.exists():
             os.mkfifo(str(self.pipe), 0o600)
         # Holding both ends means the player can come and go without an end-of-file.
@@ -275,26 +282,62 @@ class Speaker:
                 self.process.wait()
             self.process = None
 
+    def read(self, wait):
+        return os.read(self.source, 16384) if select.select([self.source], [], [], wait)[0] else b""
+
+    def settle(self, size):
+        """Pause the player and return the position where the sound began."""
+        self.engine.send("pause")
+        end = time.monotonic() + 3
+        quiet = time.monotonic() + 0.3
+        while time.monotonic() < min(quiet, end):
+            data = self.read(0.1)
+            if any(data):
+                size += len(data)
+                quiet = time.monotonic() + 0.3
+        # The player counts up to half a second that it had not yet played. Nobody has heard any of it.
+        return max(0, self.engine.position() - size * 1000 // 176400 - 500)
+
+    def begin(self, size):
+        position = self.settle(size)
+        if self.connect():
+            # More than a pipe holds, so this returns once the receiver is connected and accepts sound.
+            if self.write(bytes(90000)):
+                self.since = self.heard = time.monotonic()
+                self.engine.send("seek", position)
+                self.engine.send("play")
+            else:
+                self.report("Cannot connect to " + self.name)
+
+    def write(self, data):
+        try:
+            self.process.stdin.write(data)
+            self.process.stdin.flush()
+            return True
+        except OSError:  # The sender stopped.
+            self.process.kill()
+            self.process.wait()
+            self.process = None
+            return False
+
     def run(self):
-        heard = 0
         while not self.stopping:
-            if not select.select([self.source], [], [], 0.5)[0]:
-                if self.process and time.monotonic() - heard > self.GAP:
+            data = self.read(0.5)
+            now = time.monotonic()
+            sound = any(data)  # A paused player can keep sending silence.
+            if sound:
+                self.heard = now
+            if self.process:
+                if now - self.heard > self.GAP:
                     self.release()
-                continue
-            if self.process and self.process.poll() is not None:
-                self.process = None
-                self.report("Lost " + self.name + ", reconnecting")
-                time.sleep(3)
-            if not self.process and not self.connect():
-                time.sleep(5)
-                continue
-            try:
-                self.process.stdin.write(os.read(self.source, 16384))
-                self.process.stdin.flush()
-            except OSError:
-                pass  # The next pass sees that the sender stopped.
-            heard = time.monotonic()
+                elif data and not self.write(data):
+                    if now - self.since < 10:  # Do not keep retrying a receiver that refuses the sound.
+                        self.engine.send("pause")
+                        self.report("Cannot play to " + self.name)
+                    else:
+                        self.report("Lost " + self.name + ", reconnecting")
+            elif sound:
+                self.begin(len(data))
 
     def stop(self):
         self.stopping = True
@@ -303,66 +346,189 @@ class Speaker:
 
 
 class Engine:
-    """go-librespot, run as a separate process and controlled over loopback."""
-    url = "http://127.0.0.1:3678"
+    """Spotify Soloist, run as a separate process and controlled with its own ctl command."""
 
     def __init__(self, config):
-        self.path = engine_path()
-        self.process, self.retry = None, 0
-        folder = HOME / "player"
-        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-        settings = {  # JSON is valid YAML.
-            "device_name": config["name"], "device_type": "speaker", "bitrate": 160,
-            "zeroconf_enabled": True,
-            "zeroconf_backend": "avahi" if os.path.exists("/run/avahi-daemon/socket") else "builtin",
-            "credentials": {"type": "zeroconf", "zeroconf": {"persist_credentials": True}},
-            "server": {"enabled": True, "address": "127.0.0.1", "port": 3678},
-        }
-        if config["speaker"]:
-            settings.update(audio_backend="pipe", audio_output_pipe=str(folder / "audio"),
-                            audio_output_pipe_format="s16le", audio_output_pipe_wait_for_reader=True)
-        self.announcer, self.announce = None, None
-        if platform.system() == "Darwin":
-            # The player announces "name.local.local" on a Mac, which phones cannot look up.
-            # Keep that on loopback and let macOS announce the right address. Spotify shows
-            # the player's own name, not this one.
-            settings.update(zeroconf_port=8091, zeroconf_interfaces_to_advertise=["lo0"])
-            self.announce = ["/usr/bin/dns-sd", "-R", "Hifjord", "_spotify-connect._tcp", "local", "8091",
-                             "CPath=/", "VERSION=1.0", "Stack=SP"]
-        save(folder / "config.yml", settings)
-        self.command = [self.path, "--config_dir", str(folder)]
+        self.folder = player_folder(config)
+        self.folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.capture = capture_for(self.folder / "audio", "hifjord%d" % config["slot"]) if config["speaker"] else None
+        self.process, self.watcher, self.built = None, None, 0
+        self.retry, self.update = 0, 0
+        self.state, self.problem = None, ""
+        self.command = [engine_path(), "-n", config["name"], "-D", str(self.folder), "-C", str(self.folder / "cache"),
+                        "-z", "200", "-i", "100", "-w", "127.0.0.1:0"]
+        if not config["speaker"]:
+            self.command = self.command[:-4] + self.command[-2:]  # Leave this computer's volume alone.
 
     def supervise(self, now):
-        if self.announce and (self.announcer is None or self.announcer.poll() is not None):
-            self.announcer = subprocess.Popen(self.announce, stdout=subprocess.DEVNULL)
+        code = self.process.poll() if self.process else None
+        if not is_playing(self.state):
+            if now >= self.update and (code == EXPIRED or outdated()):
+                self.update = now + 3600
+                self.halt()
+                self.renew(code == EXPIRED)
+            elif self.process and code is None and self.built != os.path.getmtime(engine_path()):
+                self.halt()  # Another receiver's engine fetched a new build.
         if (self.process is None or self.process.poll() is not None) and now >= self.retry:
             if self.process:
                 print("Hifjord: the Spotify player stopped, code", self.process.returncode, flush=True)
+            self.halt()
             self.retry = now + 15
-            self.process = subprocess.Popen(self.command)
+            if not (self.folder / "credentials/api_key").exists():
+                self.problem = "Spotify key is missing. Run setup again"
+                return
+            self.problem = ""
+            for name in ("ws.port", "ws.addr"):  # Left behind by a crash.
+                if (self.folder / name).exists():
+                    (self.folder / name).unlink()
+            self.built = os.path.getmtime(engine_path())
+            env = self.capture.environment() if self.capture else None
+            self.process = subprocess.Popen(self.command, env=env)
+        if self.capture and self.process:
+            self.capture.supervise(self.process.pid)
+        if (self.watcher is None or self.watcher.poll() is not None) and (self.folder / "ws.port").exists():
+            self.watcher = subprocess.Popen(self.control("trace"), stdout=subprocess.PIPE)
+            threading.Thread(target=self.watch, args=(self.watcher,), daemon=True).start()
+
+    def renew(self, expired):
+        with RENEWING:
+            if expired and time.time() - os.path.getmtime(engine_path()) < 3600:
+                return  # Just fetched for another receiver.
+            try:
+                install_engine()
+            except (OSError, ValueError, KeyError) as error:
+                print("Hifjord: could not update the Spotify player:", error, flush=True)
+
+    def watch(self, watcher):
+        for line in watcher.stdout:
+            try:
+                self.note(json.loads(line[line.index(b"{"):]))
+            except (ValueError, KeyError, TypeError) as error:
+                if b"{" in line:
+                    print("Hifjord: unexpected player event:", type(error).__name__, flush=True)
+        watcher.wait()
+        if self.watcher is watcher:
+            self.state = None
+
+    def note(self, event):
+        """Keep the latest of each value the player reports."""
+        state = dict(self.state or {"logged_in": False, "is_active": False, "status": "idle", "track": "",
+                                    "volume": None, "position": None})
+        for key in ("logged_in", "is_active", "status", "volume", "position"):
+            if key in event:
+                state[key] = event[key]
+        if "item" in event:
+            about = (event["item"] or {}).get("decorations") or {}
+            makers = [c["entity"]["decorations"]["identity"]["name"] for c in about.get("creators") or []]
+            state["track"] = " · ".join(filter(None, [(about.get("identity") or {}).get("name"), ", ".join(makers)]))
+        self.state = state
+
+    def position(self):
+        at = (self.state or {}).get("position")
+        if not at:
+            return 0
+        return int(at["position_ms"] + at["speed"] * max(0, time.time() * 1000 - at["timestamp_ms"]))
+
+    def control(self, *command):
+        return [engine_path(), "ctl"] + [str(c) for c in command] + ["-D", str(self.folder)]
+
+    def send(self, *command):
+        """Run play, pause, next, prev, seek MS or volume PERCENT."""
+        try:
+            done = subprocess.run(self.control(*command), stdout=subprocess.DEVNULL, timeout=5).returncode == 0
+        except subprocess.TimeoutExpired:
+            done = False
+        if not done:
+            print("Hifjord: the Spotify player refused", command[0], flush=True)
+        return done
+
+    def halt(self):
+        for process in (self.watcher, self.process):
+            if process and process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+        self.process = self.state = None
 
     def stop(self):
-        if self.announcer:
-            self.announcer.terminate()
+        self.halt()
+        if self.capture:
+            self.capture.stop()
+
+
+RENEWING = threading.Lock()
+
+
+class MacCapture:
+    """Takes only the player's sound and silences it on this Mac. See capture.swift."""
+
+    def __init__(self, pipe, sink):
+        self.pipe, self.process, self.player = pipe, None, None
+
+    def environment(self):
+        return None
+
+    def supervise(self, player):
+        # Started as an app, so macOS asks for audio permission in its name. It ends with the player.
+        if player != self.player or self.process.poll() is not None:
+            self.player = player
+            self.process = subprocess.Popen(["/usr/bin/open", "-W", "-n", "-g", "--stderr", str(HOME / "audio.log"), str(HOME / MAC_HELPER),
+                                             "--args", str(player), str(self.pipe)])
+
+    def stop(self):
         if self.process and self.process.poll() is None:
             self.process.terminate()
-            try:
-                self.process.wait(5)
-            except subprocess.TimeoutExpired:
-                self.process.kill()
 
-    def call(self, path, body=None):
-        data = None if body is None else json.dumps(body).encode()
-        request = urllib.request.Request(self.url + path, data, {"Content-Type": "application/json"})
-        with LOCAL.open(request, timeout=3) as reply:
-            return json.loads(reply.read() or b"null")
 
-    def status(self):
-        """Return the session, {} when nobody is connected, or None when unavailable."""
-        try:
-            return self.call("/status") or {}
-        except (OSError, ValueError):
-            return None
+class PulseCapture:
+    """Gives the player a silent output of its own and records it. PipeWire accepts the same commands."""
+    server, lock = None, threading.Lock()
+
+    def __init__(self, pipe, sink):
+        self.pipe, self.sink, self.process = pipe, sink, None
+
+    def environment(self):
+        self.ensure()
+        # The player prefers PipeWire, where only a device option would work. Point it at PulseAudio's interface.
+        return dict(os.environ, PULSE_SINK=self.sink, PIPEWIRE_REMOTE="hifjord-none")
+
+    def ensure(self):
+        with self.lock:
+            for _ in range(50):
+                found = subprocess.run(["pactl", "list", "short", "sinks"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                if found.returncode == 0:
+                    break
+                if PulseCapture.server is None or PulseCapture.server.poll() is not None:  # A computer without a desktop.
+                    PulseCapture.server = subprocess.Popen(
+                        ["pulseaudio", "-n", "--daemonize=no", "--exit-idle-time=-1", "-L", "module-native-protocol-unix"])
+                time.sleep(0.2)
+            else:
+                raise OSError("No sound server. Run: sudo apt install pulseaudio pulseaudio-utils")
+            if self.sink.encode() not in found.stdout.split():
+                subprocess.run(["pactl", "load-module", "module-null-sink", "sink_name=" + self.sink, "rate=44100",
+                                "channels=2", "format=s16le"], stdout=subprocess.DEVNULL, check=True)
+
+    def supervise(self, player):
+        if self.process is None or self.process.poll() is not None:
+            self.ensure()
+            with open(str(self.pipe), "r+b", buffering=0) as pipe:
+                self.process = subprocess.Popen(["parec", "--device=" + self.sink + ".monitor", "--format=s16le", "--rate=44100",
+                                                 "--channels=2", "--latency-msec=50"], stdout=pipe)
+
+    def stop(self):
+        for process in (self.process, PulseCapture.server):
+            if process and process.poll() is None:
+                process.terminate()
+
+
+MAC_HELPER = "Hifjord Audio.app"
+
+
+def capture_for(pipe, sink):
+    return (MacCapture if platform.system() == "Darwin" else PulseCapture)(pipe, sink)
 
 
 class Server:
@@ -392,7 +558,7 @@ class Server:
         self.feedback = "Receiver did not wake"
 
     def tick(self, now):
-        status = self.engine.status() if self.engine else None
+        status = self.engine.state if self.engine else None
         playing = is_playing(status)
         started, self.was_playing = playing and not self.was_playing, playing
         if self.deadline and now >= self.deadline:
@@ -435,7 +601,7 @@ class Server:
     def sleep_now(self, playing):
         if self.engine:
             if playing:
-                self.attempt(lambda: self.engine.call("/player/pause", {}))
+                self.attempt(lambda: self.engine.send("pause"))
         else:
             self.attempt(lambda: self.receiver.send("off"))
 
@@ -450,10 +616,11 @@ class Server:
 
     def press(self, button):
         """Run a command. Returns False when it is unknown here."""
-        player = {"toggle": ("/player/playpause", {}), "next": ("/player/next", {}),
-                  "previous": ("/player/prev", {}),
-                  "louder": ("/player/volume", {"volume": 5, "relative": True}),
-                  "quieter": ("/player/volume", {"volume": -5, "relative": True})}
+        state = (self.engine.state if self.engine else None) or {}
+        volume = state.get("volume")
+        player = {"toggle": ("pause" if is_playing(state) else "play",), "next": ("next",), "previous": ("prev",)}
+        if volume is not None:
+            player.update(louder=("volume", min(100, volume + 5)), quieter=("volume", max(0, volume - 5)))
         if button == "status":
             return True
         if button in ("sleep", "cancel") and (self.engine or self.receiver):
@@ -461,7 +628,7 @@ class Server:
             self.feedback = ""
             return True
         if button in player and self.engine:
-            action = lambda: self.engine.call(*player[button])
+            action = lambda: self.engine.send(*player[button])
         elif button in COMMANDS and self.receiver:
             action = lambda: self.receiver.send(button)
         else:
@@ -480,7 +647,7 @@ class Server:
         return True
 
     def snapshot(self):
-        status = self.engine.status() if self.engine else None
+        status = self.engine.state if self.engine else None
         if self.receiver and time.monotonic() - self.checked > 4 and self.lock.acquire(blocking=False):
             try:
                 self.details = "Power on" if self.receiver.state()[0] else "Standby"
@@ -489,16 +656,13 @@ class Server:
             finally:
                 self.checked = time.monotonic()
                 self.lock.release()
-        track = (status or {}).get("track")
         if status is None:
-            title = "Player is not ready"
-        elif track:
-            title = track["name"] + " · " + ", ".join(track["artist_names"])
+            title = (self.engine and self.engine.problem) or "Player is not ready"
         else:
-            title = "Choose " + self.config["name"] + " in Spotify"
+            title = status["track"] or "Choose " + self.config["name"] + " in Spotify"
         volume = "Player"
-        if status and status.get("volume_steps"):
-            volume += " · %d%%" % round(100 * status["volume"] / status["volume_steps"])
+        if status and status["volume"] is not None:
+            volume += " · %d%%" % status["volume"]
         return {"player": "Spotify Connect" if self.engine else "", "playing": is_playing(status), "track": title,
                 "volume": volume, "output": self.config.get("speaker") or "This computer", "selected": False, "busy": self.lock.locked(),
                 "driver": DRIVERS[self.receiver.driver] if self.receiver else "", "details": self.details,
@@ -506,10 +670,11 @@ class Server:
 
 
 def is_playing(status):
-    return bool(status and status.get("track") and not status["paused"] and not status["stopped"])
+    return bool(status and status["is_active"] and status["status"] in ("playing", "buffering"))
 
 
-def web(server, address=("0.0.0.0", PORT)):
+def web(servers, address=("0.0.0.0", PORT)):
+    """Serve every receiver on one port. The key in the private link selects the receiver."""
     here = Path(__file__).resolve().parent
     page = next(p for p in (here / "remote.html", here.parent / "Resources/remote.html") if p.exists()).read_bytes()
 
@@ -536,7 +701,8 @@ def web(server, address=("0.0.0.0", PORT)):
         def do_POST(self):
             given = self.headers.get("Authorization", "").encode("utf-8", "replace")
             origin = self.headers.get("Origin")
-            if not hmac.compare_digest(given, ("Bearer " + server.config["key"]).encode()) or (
+            server = next((s for s in servers if hmac.compare_digest(given, ("Bearer " + s.config["key"]).encode())), None)
+            if not server or (
                     origin and origin != "http://" + self.headers.get("Host", "")):
                 return self.reply(403)
             if not self.path.startswith("/api/") or not server.press(self.path[5:]):
@@ -565,15 +731,20 @@ def this_computer():
 
 
 def engine_path():
-    for name in ("go-librespot", "go-librespot.exe"):
-        if (HOME / name).exists():
-            return str(HOME / name)
-    return shutil.which("go-librespot")
+    return str(HOME / ("soloist.exe" if os.name == "nt" else "soloist"))
+
+
+def outdated():
+    return time.time() - os.path.getmtime(engine_path()) > REFRESH
+
+
+def fetch(url):
+    with urllib.request.urlopen(url, timeout=60) as reply:
+        return reply.read()
 
 
 def download(url, checksum):
-    with urllib.request.urlopen(url, timeout=60) as reply:
-        return verify(reply.read(), checksum)
+    return verify(fetch(url), checksum)
 
 
 def verify(data, checksum):
@@ -592,11 +763,64 @@ def install(name, program):
 def install_engine():
     build = this_computer()[0]
     if not build:
-        raise ValueError("Install the Spotify player first, then run setup again. On a Mac: brew install go-librespot")
-    print("Downloading the Spotify player (go-librespot)...")
-    name = "go-librespot.exe" if build.startswith("windows") else "go-librespot"
-    with tarfile.open(fileobj=io.BytesIO(download(ENGINE % build, ENGINE_SHA[build]))) as tar:
-        install(name, tar.extractfile(name).read())
+        raise ValueError("Spotify has no player for this computer. It needs an Apple Silicon Mac, 64-bit Windows, "
+                         "or Linux on ARMv7 (Raspberry Pi 2), ARM64 or x86_64.")
+    print("Downloading Spotify Soloist...", flush=True)
+    data = io.BytesIO(fetch(ENGINE + build))
+    if build.endswith(".zip"):
+        with zipfile.ZipFile(data) as files:
+            program = files.read("soloist.exe")
+    else:
+        with tarfile.open(fileobj=data) as files:
+            program = files.extractfile("soloist").read()
+    install(Path(engine_path()).name, program)
+
+
+def install_mac_helper():
+    """Build the sound helper here. macOS ties the audio permission to this exact copy, so keep it if unchanged."""
+    source = Path(__file__).resolve().with_name("capture.swift")
+    app = HOME / MAC_HELPER
+    mark = hashlib.sha256(source.read_bytes()).hexdigest()
+    if (app / "Contents/Resources/source").exists() and (app / "Contents/Resources/source").read_text() == mark:
+        return
+    if tuple(int(n) for n in platform.mac_ver()[0].split(".")[:2]) < (14, 2):
+        raise ValueError("Sending Spotify to a receiver needs macOS 14.2 or newer.")
+    print("Building the sound helper...", flush=True)
+    for folder in ("MacOS", "Resources"):
+        (app / "Contents" / folder).mkdir(parents=True, exist_ok=True)
+    (app / "Contents/Info.plist").write_bytes(plistlib.dumps({
+        "CFBundleIdentifier": "com.bysaether.hifjord.audio", "CFBundleName": "Hifjord Audio", "CFBundleExecutable": "capture",
+        "CFBundlePackageType": "APPL", "LSUIElement": True,
+        "NSAudioCaptureUsageDescription": "Hifjord sends the Spotify player's sound to your receiver. It does not save it."}))
+    (app / "Contents/Resources/source").write_text(mark)
+    try:
+        subprocess.run(["xcrun", "swiftc", "-O", "-target", "arm64-apple-macos14.2", "-o", str(app / "Contents/MacOS/capture"),
+                        str(source)], check=True)
+        subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.CalledProcessError):
+        shutil.rmtree(str(app), ignore_errors=True)
+        raise ValueError("Could not build the sound helper. Run: xcode-select --install, then run setup again.")
+
+
+def set_key(folder):
+    """Give the player its Spotify key. Only the player stores it."""
+    target = folder / "credentials/api_key"
+    if target.exists():
+        return
+    target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    known = next(iter(sorted(HOME.glob("player*/credentials/api_key"))), None)
+    if known:
+        shutil.copy(str(known), str(target))
+    else:
+        print("Spotify needs a personal key. Create one with your Premium account, then paste it here:\n" + KEY_PAGE)
+        key = getpass.getpass("Spotify Soloist key (hidden): ").strip()
+        if not key:
+            print("No key saved. Run setup again when you have it.")
+            return
+        if subprocess.run([engine_path(), "setup-api-key", "-D", str(folder)], input=(key + "\n").encode(),
+                          stdout=subprocess.DEVNULL).returncode:
+            raise ValueError("The Spotify player did not accept that key.")
+    target.chmod(0o600)
 
 
 def save(path, value):
@@ -622,7 +846,7 @@ def show_link(config):
         segno.make(link, micro=False).terminal(compact=True)
     except ImportError:
         pass
-    print("Phone remote (keep this link private):\n" + link, flush=True)
+    print("Phone remote for " + config["name"] + " (keep this link private):\n" + link, flush=True)
 
 
 def ask(question, default):
@@ -631,13 +855,8 @@ def ask(question, default):
 
 def check_starts(program):
     """Catch missing system libraries during setup instead of at the first song."""
-    code = subprocess.run([str(program), "--help"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
-    if code == 127:
-        raise ValueError("A system library is missing. Run: sudo apt install libatomic1 libasound2, then run setup again.")
-    if code & 0xFFFFFFFF == 0xC0000135:  # Windows could not find a DLL.
-        raise ValueError("Audio libraries are missing. Install MSYS2 from msys2.org in its default folder, open it and run:\n"
-                         "  pacman -S mingw-w64-x86_64-libvorbis mingw-w64-x86_64-flac mingw-w64-x86_64-mpg123\n"
-                         "Then run setup again.")
+    if subprocess.run([str(program), "--help"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 127:
+        raise ValueError("A system library is missing. Run: sudo apt install libatomic1, then run setup again.")
 
 
 def choose_speaker():
@@ -658,7 +877,7 @@ def choose_speaker():
 
 def setup():
     HOME.mkdir(parents=True, exist_ok=True, mode=0o700)
-    if not engine_path():
+    if not os.path.exists(engine_path()) or outdated():
         install_engine()
     check_starts(engine_path())
     speaker, address = choose_speaker()
@@ -672,6 +891,10 @@ def setup():
             print("Downloading the AirPlay sender (libraop)...")
             install("cliraop", download(SENDER + build, SENDER_SHA[build]))
         check_starts(HOME / "cliraop")
+        if platform.system() == "Darwin":
+            install_mac_helper()
+        elif not shutil.which("pactl") or not shutil.which("parec"):
+            raise ValueError("Sound tools are missing. Run: sudo apt install pulseaudio pulseaudio-utils, then run setup again.")
     # Old receivers can still list their own retired Spotify entry, so never reuse their exact name.
     name = ask("Name shown in Spotify", speaker + " Hifjord" if speaker else "Hifjord")
     if name == speaker:
@@ -685,55 +908,123 @@ def setup():
         ip = ask("Receiver IPv4 address", address["ip"] if address else "")
         if not private(ip):
             raise ValueError("Use the receiver's private IPv4 address.")
-    config = {"name": name, "speaker": speaker, "level": level, "driver": driver, "ip": ip,
+    configs = load(required=False)
+    old = next((c for c in configs if c["speaker"] == speaker), None)
+    configs = [c for c in configs if c is not old]
+    if any(c["name"] == name for c in configs):
+        raise ValueError("Another receiver already uses that name.")
+    slot = old["slot"] if old else next(n for n in range(100) if n not in [c["slot"] for c in configs])
+    config = {"slot": slot, "name": name, "speaker": speaker, "level": level, "driver": driver, "ip": ip,
               "key": secrets.token_hex(24)}
-    save(HOME / "config.json", config)
+    set_key(player_folder(config))
+    save(HOME / "config.json", {"receivers": sorted(configs + [config], key=lambda c: c["slot"])})
     show_link(config)
-    print("Saved. Start with: python3 hifjord.py")
+    print("Saved. Run setup again to add another receiver. Start, or restart, with: python3 hifjord.py")
 
 
-def load():
+def replace_key():
+    folders = [player_folder(config) for config in load()]
+    for folder in folders:
+        if (folder / "credentials/api_key").exists():
+            (folder / "credentials/api_key").unlink()
+    for folder in folders:
+        set_key(folder)
+    print("Restart Hifjord to apply.")
+
+
+def remove(name):
+    configs = load()
+    gone = next((c for c in configs if c["name"] == name), None)
+    if not gone:
+        raise ValueError("Choose one of: " + ", ".join(c["name"] for c in configs))
+    save(HOME / "config.json", {"receivers": [c for c in configs if c is not gone]})
+    shutil.rmtree(str(player_folder(gone)), ignore_errors=True)
+    print("Removed " + name + ". Restart Hifjord to apply.")
+
+
+def load(required=True):
     try:
-        return json.loads((HOME / "config.json").read_text())
+        data = json.loads((HOME / "config.json").read_text())
     except FileNotFoundError:
+        data = {"receivers": []}
+    # Version 0.4.0 stored a single receiver without a list.
+    configs = data["receivers"] if "receivers" in data else [dict(data, slot=0)]
+    if required and not configs:
         raise ValueError("Run setup first: python3 hifjord.py setup")
+    return configs
 
 
-def run():
-    config = load()
-    if not engine_path():
-        raise ValueError("The Spotify player is missing. Run setup again.")
-    receiver = Receiver(config["driver"], config["ip"]) if config["driver"] != "none" else None
-    engine = Engine(config)
-    server = Server(config, receiver, engine)
+class Unit:
+    """One receiver with its own Spotify device."""
 
-    def report(text):
-        server.feedback = text
+    def __init__(self, config):
+        receiver = Receiver(config["driver"], config["ip"]) if config["driver"] != "none" else None
+        self.engine = Engine(config)
+        self.server = Server(config, receiver, self.engine)
+        self.speaker = Speaker(config, self.server.prepare, self.report, self.engine) if config["speaker"] else None
+        self.silent_since = None
+        self.thread = threading.Thread(target=self.run, daemon=True)
+
+    def report(self, text):
+        self.server.feedback = text
         if text:
             print("Hifjord:", text, flush=True)
 
-    speaker = Speaker(config, server.prepare, report) if config["speaker"] else None
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    web(server)
-    print("Hifjord is running. Choose " + config["name"] + " in Spotify.", flush=True)
-    try:
-        if speaker:
-            speaker.thread.start()
+    def run(self):
+        if self.speaker:
+            self.speaker.thread.start()
         while True:
             now = time.monotonic()
-            engine.supervise(now)
-            server.tick(now)
+            try:
+                self.engine.supervise(now)
+            except (OSError, subprocess.SubprocessError) as error:
+                self.report(str(error))
+            self.server.tick(now)
+            if self.speaker:
+                self.check_sound(now)
             time.sleep(3)
+
+    def check_sound(self, now):
+        if not is_playing(self.engine.state):
+            self.silent_since = None
+        elif now - self.speaker.heard < 15:
+            self.silent_since = now
+        elif now - (self.silent_since or now) > 15:
+            self.report("Spotify plays, but no sound arrives." + (
+                " Allow Hifjord Audio in System Settings > Privacy & Security > Screen & System Audio Recording"
+                if platform.system() == "Darwin" else ""))
+            self.silent_since = now
+        else:
+            self.silent_since = self.silent_since or now
+
+    def stop(self):
+        self.engine.stop()
+        if self.speaker:
+            self.speaker.stop()
+
+
+def run():
+    configs = load()
+    if not os.path.exists(engine_path()):
+        raise ValueError("The Spotify player is missing. Run setup again.")
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    units = [Unit(config) for config in configs]
+    web([unit.server for unit in units])
+    print("Hifjord is running. Choose " + " or ".join(c["name"] for c in configs) + " in Spotify.", flush=True)
+    try:
+        for unit in units:
+            unit.thread.start()
+        while all(unit.thread.is_alive() for unit in units):
+            time.sleep(1)
+        sys.exit("Hifjord stopped after an unexpected error")  # The service manager restarts it.
     finally:
-        engine.stop()
-        if speaker:
-            speaker.stop()
+        for unit in units:
+            unit.stop()
 
 
 if __name__ == "__main__":
-    if os.name == "nt":  # The Windows player loads its audio libraries from MSYS2.
-        os.environ["PATH"] += r";C:\msys64\mingw64\bin"
-    actions = {"setup": setup, "link": lambda: show_link(load()), "run": run}
+    actions = {"setup": setup, "link": lambda: [show_link(c) for c in load()], "run": run, "key": replace_key,
+               "remove": lambda: remove(" ".join(sys.argv[2:]))}
     try:
         action = actions.get(sys.argv[1] if len(sys.argv) > 1 else "run")
         sys.exit(__doc__) if action is None else action()

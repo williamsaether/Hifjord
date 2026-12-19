@@ -19,10 +19,8 @@ jobs:
         with:
           python-version: "3.12"
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2t64 libatomic1
+        run: sudo apt-get update && sudo apt-get install -y libatomic1 pulseaudio pulseaudio-utils
       - if: runner.os == 'macOS'
-        run: brew install go-librespot
-      - if: runner.os == 'Windows'
-        run: C:\msys64\usr\bin\bash -lc "pacman -S --noconfirm --needed mingw-w64-x86_64-libvorbis mingw-w64-x86_64-flac mingw-w64-x86_64-mpg123"
+        run: xcrun swiftc -target arm64-apple-macos14.2 -o "$RUNNER_TEMP/capture" capture.swift
       - run: python -m unittest test_hifjord
       - run: python smoke.py
