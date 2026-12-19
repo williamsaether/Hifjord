@@ -44,11 +44,23 @@ var format = AudioStreamBasicDescription(), size = UInt32(MemoryLayout<AudioStre
 var address = AudioObjectPropertyAddress(mSelector: kAudioTapPropertyFormat,
   mScope: kAudioObjectPropertyScopeGlobal, mElement: 0)
 check(AudioObjectGetPropertyData(tap, &address, 0, nil, &size, &format), "Reading the format")
+
+// A tap has no clock of its own and never starts without a real device. Nothing is played on it.
+var clock = AudioObjectID(0), uid = "" as CFString
+address.mSelector = kAudioHardwarePropertyDefaultOutputDevice
+size = 4
+check(AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &clock), "Finding a sound device")
+address.mSelector = kAudioDevicePropertyDeviceUID
+size = UInt32(MemoryLayout<CFString>.size)
+check(withUnsafeMutablePointer(to: &uid) { AudioObjectGetPropertyData(clock, &address, 0, nil, &size, $0) }, "Finding a sound device")
+
 check(AudioHardwareCreateAggregateDevice([
   kAudioAggregateDeviceNameKey: "Hifjord capture",
   kAudioAggregateDeviceUIDKey: "Hifjord." + UUID().uuidString,
   kAudioAggregateDeviceIsPrivateKey: true,
-  kAudioAggregateDeviceTapListKey: [[kAudioSubTapUIDKey: description.uuid.uuidString]],
+  kAudioAggregateDeviceMainSubDeviceKey: uid,
+  kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: uid, kAudioSubDeviceInputChannelsKey: 0]],
+  kAudioAggregateDeviceTapListKey: [[kAudioSubTapUIDKey: description.uuid.uuidString, kAudioSubTapDriftCompensationKey: true]],
   kAudioAggregateDeviceTapAutoStartKey: false,
 ] as CFDictionary, &device), "Opening the capture")
 
@@ -79,9 +91,20 @@ check(AudioDeviceCreateIOProcIDWithBlock(&proc, device, queue) { _, data, _, _, 
     }
   }
 }, "Starting the capture")
-check(AudioDeviceStart(device, proc), "Starting the capture")
+// Fails after 30 seconds while macOS still waits for an answer to its permission question. Stay, so the answer counts.
+while AudioDeviceStart(device, proc) != noErr {
+  if !alive() { exit(0) }
+  sleep(1)
+}
 FileHandle.standardError.write(Data("Hifjord audio: capturing \(Int(input.sampleRate)) Hz\n".utf8))
-while alive() { sleep(1) }
+// Hifjord starts this again if the sound device disappears.
+address.mSelector = kAudioDevicePropertyDeviceIsRunning
+var running = UInt32(1)
+while alive() && running != 0 {
+  sleep(1)
+  size = 4
+  if AudioObjectGetPropertyData(device, &address, 0, nil, &size, &running) != noErr { running = 0 }
+}
 AudioDeviceStop(device, proc)
 AudioHardwareDestroyAggregateDevice(device)
 AudioHardwareDestroyProcessTap(tap)

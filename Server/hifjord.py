@@ -813,7 +813,8 @@ def set_key(folder):
         shutil.copy(str(known), str(target))
     else:
         print("Spotify needs a personal key. Create one with your Premium account, then paste it here:\n" + KEY_PAGE)
-        key = getpass.getpass("Spotify Soloist key (hidden): ").strip()
+        # On Windows a hidden prompt ignores piped input and waits for the keyboard.
+        key = (getpass.getpass if sys.stdin.isatty() else input)("Spotify Soloist key (hidden): ").strip()
         if not key:
             print("No key saved. Run setup again when you have it.")
             return
