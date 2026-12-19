@@ -8,13 +8,13 @@ Spotify on your phone  →  Hifjord on your network  →  AirPlay  →  old rece
 
 It is made for receivers like the Marantz M-CR610, which still work well but lost their streaming support. No cable to the receiver is needed. Hifjord uses [Spotify Soloist](https://developer.spotify.com/documentation/soloist), Spotify's own player for home-built devices. You need **Spotify Premium** to create the personal key it runs on.
 
-## Testers wanted!
+## Made together
 
-**Do you have an old AirPlay receiver? Please try Hifjord on it and tell us how it went.** So far it has only played on one physical receiver, a Marantz M-CR610. We would love to hear about any other model: Marantz, Denon, Yamaha, Onkyo, Pioneer or anything else with AirPlay.
+Hifjord is a shared project, not a product. There are far too many old receivers for one person to own, so it gets better when people who use it add what they know. **Anyone is welcome to open issues, send pull requests and help decide where it goes.**
 
-**[Report your receiver →](https://github.com/williamsaether/Hifjord/issues/new?title=Receiver%20test%3A%20&body=%2A%2AReceiver%20%28brand%20and%20model%29%3A%2A%2A%0A%2A%2AHifjord%20runs%20on%20%28for%20example%20Raspberry%20Pi%204%2C%20Mac%29%3A%2A%2A%0A%2A%2AHifjord%20version%3A%2A%2A%200.5.0%0A%0AWrite%20yes%2C%20no%20or%20not%20tried%3A%0A-%20Shows%20up%20in%20Spotify%3A%0A-%20Plays%20music%3A%0A-%20Turns%20on%20by%20itself%3A%0A-%20Volume%20follows%20Spotify%3A%0A-%20Shows%20the%20song%20on%20its%20display%3A%0A%0A%2A%2AAnything%20that%20went%20wrong%3A%2A%2A%0A%0APlease%20leave%20out%20your%20Spotify%20name%2C%20your%20Spotify%20key%20and%20your%20private%20phone%20link.%20Logs%20can%20contain%20them.%0A)** It takes a minute and you need a free GitHub account. "It just works" helps as much as a problem does.
-
-Start with a low volume. See [what has been tested so far](#tested-so-far).
+- **Got a receiver?** [Add it to the list](https://github.com/williamsaether/Hifjord/issues/new?title=Receiver%20test%3A%20&body=%2A%2AReceiver%20%28brand%20and%20model%29%3A%2A%2A%0A%2A%2AHifjord%20runs%20on%20%28for%20example%20Raspberry%20Pi%204%2C%20Mac%29%3A%2A%2A%0A%2A%2AHifjord%20version%3A%2A%2A%200.5.0%0A%0AWrite%20yes%2C%20no%20or%20not%20tried%3A%0A-%20Shows%20up%20in%20Spotify%3A%0A-%20Plays%20music%3A%0A-%20Turns%20on%20by%20itself%3A%0A-%20Volume%20follows%20Spotify%3A%0A-%20Shows%20the%20song%20on%20its%20display%3A%0A%0A%2A%2AAnything%20that%20went%20wrong%3A%2A%2A%0A%0APlease%20leave%20out%20your%20Spotify%20name%2C%20your%20Spotify%20key%20and%20your%20private%20phone%20link.%20Logs%20can%20contain%20them.%0A), whether it worked or not.
+- **Found a bug or have an idea?** [Open an issue](https://github.com/williamsaether/Hifjord/issues).
+- **Want to change something?** Fork it and send a pull request. [CONTRIBUTING.md](CONTRIBUTING.md) shows where things are and how to run the tests.
 
 ## What runs where
 
@@ -104,7 +104,7 @@ On 64-bit ARM Linux, two virtual receivers have played different sound at the sa
 | Receiver | Runs on | Result |
 | --- | --- | --- |
 | Marantz M-CR610 | Mac | Plays, wakes up, shows the song and follows Spotify's volume |
-| **Yours?** | | **[Tell us](#testers-wanted)** |
+| **Yours?** | | **[Add it](#made-together)** |
 
 Not tried on real equipment yet: any other receiver, two receivers at once, a Raspberry Pi, and receivers that refuse volume commands.
 
