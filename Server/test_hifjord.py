@@ -2,11 +2,13 @@
 import json
 import socketserver
 import struct
+import tempfile
 import threading
 import unittest
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from unittest.mock import patch
 
 import hifjord as hf
@@ -195,6 +197,18 @@ class Player(unittest.TestCase):
                          [(1026, "amp.local"), {"et": "0,4"}, "192.168.1.9"])
         with self.assertRaises(ValueError):
             hf.read_name(b"\xc0\x00", 0)  # A pointer to itself.
+
+    def test_mac_announces_through_the_system(self):
+        with tempfile.TemporaryDirectory() as home, patch("hifjord.HOME", Path(home)), \
+                patch("hifjord.engine_path", return_value="player"):
+            for system, announces in (("Darwin", True), ("Linux", False)):
+                with patch("hifjord.platform.system", return_value=system):
+                    engine = hf.Engine({"name": "Amp", "speaker": ""})
+                settings = json.loads((Path(home) / "player/config.yml").read_text())
+                self.assertEqual(bool(engine.announce), announces)
+                self.assertEqual(settings.get("zeroconf_interfaces_to_advertise"), ["lo0"] if announces else None)
+                if announces:
+                    self.assertIn(str(settings["zeroconf_port"]), engine.announce)
 
     def test_addresses(self):
         self.assertTrue(hf.private("192.168.1.2"))

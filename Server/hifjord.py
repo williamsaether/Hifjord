@@ -321,10 +321,20 @@ class Engine:
         if config["speaker"]:
             settings.update(audio_backend="pipe", audio_output_pipe=str(folder / "audio"),
                             audio_output_pipe_format="s16le", audio_output_pipe_wait_for_reader=True)
+        self.announcer, self.announce = None, None
+        if platform.system() == "Darwin":
+            # The player announces "name.local.local" on a Mac, which phones cannot look up.
+            # Keep that on loopback and let macOS announce the right address. Spotify shows
+            # the player's own name, not this one.
+            settings.update(zeroconf_port=8091, zeroconf_interfaces_to_advertise=["lo0"])
+            self.announce = ["/usr/bin/dns-sd", "-R", "Hifjord", "_spotify-connect._tcp", "local", "8091",
+                             "CPath=/", "VERSION=1.0", "Stack=SP"]
         save(folder / "config.yml", settings)
         self.command = [self.path, "--config_dir", str(folder)]
 
     def supervise(self, now):
+        if self.announce and (self.announcer is None or self.announcer.poll() is not None):
+            self.announcer = subprocess.Popen(self.announce, stdout=subprocess.DEVNULL)
         if (self.process is None or self.process.poll() is not None) and now >= self.retry:
             if self.process:
                 print("Hifjord: the Spotify player stopped, code", self.process.returncode, flush=True)
@@ -332,6 +342,8 @@ class Engine:
             self.process = subprocess.Popen(self.command)
 
     def stop(self):
+        if self.announcer:
+            self.announcer.terminate()
         if self.process and self.process.poll() is None:
             self.process.terminate()
             try:
