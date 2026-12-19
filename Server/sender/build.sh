@@ -3,7 +3,8 @@
 # CC and CXX select the compilers, also for cross builds.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-out=$1; os=$2; arch=$3
+case $1 in /*) out=$1;; *) out=$PWD/$1;; esac
+os=$2; arch=$3
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 git clone -q https://github.com/philippe44/libraop "$work/raop"
 cd "$work/raop"

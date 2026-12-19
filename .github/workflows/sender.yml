@@ -15,7 +15,7 @@ jobs:
           - {arch: arm, prefix: arm-linux-gnueabihf}
           - {arch: x86_64, prefix: x86_64-linux-gnu}
     runs-on: ubuntu-latest
-    container: debian:bullseye  # Old enough for the C library on every supported system.
+    container: ubuntu:20.04  # Old enough for the C library on every supported system.
     timeout-minutes: 20
     steps:
       - run: apt-get update && apt-get install -y --no-install-recommends git ca-certificates file g++-${{ matrix.arch == 'x86_64' && 'x86-64-linux-gnu' || matrix.prefix }}
