@@ -12,7 +12,8 @@ extension Jetty {
     }
   }
   func handleChange() {
-    guard watch.lost(outputName()) else { return }
+    guard watch.lost(routeName) else { return }
+    recovery=Recovery()
     disable()
     if playing() == true {
       execute("pause")
@@ -23,7 +24,7 @@ extension Jetty {
     }
   }
   func armIfConnected() {
-    if prefs.bool(forKey: "guardOutput"), !selected.isEmpty, outputName() == selected {
+    if prefs.bool(forKey: "guardOutput"), !selected.isEmpty, routeName == selected {
       watch.expected = selected
     }
   }
@@ -59,8 +60,8 @@ extension Jetty {
       } else {
         lines.append("Check Automation permission for " + player.rawValue + ".")
       }
-      let actual = outputName()
-      lines.append("Mac output · " + (actual.isEmpty ? "Unavailable" : actual))
+      let actual = routeName
+      lines.append("Audio route · " + (actual.isEmpty ? "Unavailable" : actual))
       if selected.isEmpty {
         lines.append("Choose an output in SoundJetty.")
       } else if actual != selected {

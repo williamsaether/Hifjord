@@ -8,3 +8,7 @@ for bundle in com.spotify.client com.apple.Music; do
     -e 'set sound volume to sound volume' -e 'set activeState to player state is playing' \
     -e 'return name of current track & " · " & artist of current track' -e 'end tell'
 done
+osacompile -o .build/music-route.scpt -e 'tell application id "com.apple.Music"' \
+  -e 'set prior to name of current AirPlay devices' \
+  -e 'set devices to name of every AirPlay device' \
+  -e 'set current AirPlay devices to {AirPlay device 1}' -e 'end tell'

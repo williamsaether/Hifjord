@@ -11,6 +11,12 @@ import AppKit
   var activity: NSObjectProtocol?
   var previousOutput = ""
   let discovery = Discovery()
+  var remote:Remote?
+  var qrWindow:NSWindow?
+  var recovery=Recovery()
+  var musicTarget:String?
+  var priorMusic=[String]()
+  let isolation=IsolatedOutput()
   var target: Endpoint?
   var sleepTimer = SleepTimer()
   var player = Player(rawValue: UserDefaults.standard.string(forKey: "player") ?? "") ?? .spotify
@@ -34,6 +40,12 @@ import AppKit
       target = Endpoint(id: id, label: label, device: id.hasPrefix("mac:") ? 0 : nil)
     } else if !receiver.ip.isEmpty {
       refresh()
+    }
+    if profile.start {
+      Task {
+        try? await Task.sleep(nanoseconds:4_000_000_000)
+        if self.profile.start && !self.busy && !self.selected.isEmpty {self.route()}
+      }
     }
     Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { _ in
       Task { @MainActor in await self.tick() }
@@ -68,6 +80,13 @@ import AppKit
         systemSymbolName: e.device == nil ? "airplayaudio" : "speaker.wave.2",
         accessibilityDescription: nil)
     }
+    let privateMenu=submenu("Route only "+player.rawValue+" to","music.note.list")
+    for e in choices where e.device != nil || player == .music {
+      option(privateMenu,e.label,#selector(pickPlayerOnly(_:)),e.id,profile.isolated && target?.id==e.id)
+    }
+    if profile.isolated {item("Player route · "+(isolation.label ?? musicTarget ?? "Disconnected"))}
+    if !selected.isEmpty { profileMenu() }
+    if recovery.pending != nil {item("Cancel reconnect · attempt "+String(recovery.attempt),#selector(cancelRetries))}
     if let target {
       item(
         favorites.contains(target.id) ? "Remove from favorites" : "Pin this output", #selector(pin))
@@ -82,6 +101,7 @@ import AppKit
       item("Pause on output change", #selector(protectOutput))
       menu.items.last?.state = prefs.bool(forKey: "guardOutput") ? .on : .off
     }
+    phoneMenu()
     item("Check connection…", #selector(checkConnection))
     item("Sound settings…", #selector(sound))
     menu.addItem(.separator())
@@ -115,7 +135,7 @@ import AppKit
       item(enabled ? "Disable automatic routing" : "Follow " + player.rawValue, #selector(toggle))
     }
     menu.addItem(.separator())
-    if target == nil && !name.isEmpty {
+    if hardware != nil {
       let controls = submenu("Receiver controls", "power")
       for (key, title) in [
         ("on", "Power on"), ("off", "Standby"), ("down", "Volume −"), ("up", "Volume +"),
@@ -123,7 +143,7 @@ import AppKit
       ] {
         option(controls, title, #selector(control(_:)), key, false)
       }
-      item("Refresh status", #selector(refresh))
+      if target==nil {item("Refresh status", #selector(refresh))}else{item("Check receiver power",#selector(probeHardware))}
     }
     item("Set up Marantz controls…", #selector(configure))
     item("Quit SoundJetty", #selector(quit))
@@ -142,6 +162,7 @@ import AppKit
     i.state = checked ? .on : .off
   }
   func clearTarget() {
+    resetRouting()
     disable()
     target = nil
     previousOutput = ""
@@ -189,6 +210,7 @@ import AppKit
     guard !busy, let key = sender.representedObject as? String, let next = Player(rawValue: key),
       next != player
     else { return }
+    resetRouting()
     disable()
     sleepTimer = SleepTimer()
     player = next
@@ -234,6 +256,7 @@ import AppKit
     }
     return result
   }
+  func applicationWillTerminate(_ notification:Notification){stopSharing();resetRouting()}
   @objc func quit() { NSApp.terminate(nil) }
   @objc func configure() {
     guard !busy else { return }
@@ -289,6 +312,7 @@ import AppKit
       target != nil
       ? "Playback will switch all Mac audio to " + selected + ". Keep your Mac awake."
       : "Playback can wake the receiver and route all Mac sound to it. After 15 minutes paused, SoundJetty can put a receiver it woke into standby. Keep the lid open. Only enable this on a shared speaker you intend to use."
+    if profile.isolated {alert.informativeText="Route only the selected player when playback starts. Keep the Mac awake."}
     alert.addButton(withTitle: "Enable")
     alert.addButton(withTitle: "Cancel")
     NSApp.activate(ignoringOtherApps: true)
@@ -319,7 +343,7 @@ import AppKit
   func display(_ s: Status) {
     info = s.on ? "\(s.input)   ·   \(s.volume) dB" + (s.muted ? "   ·   muted" : "") : "Standby"
   }
-  func perform(_ task: @escaping @MainActor () async throws -> Void) {
+  func perform(routing:Bool=false,_ task: @escaping @MainActor () async throws -> Void) {
     guard !busy else { return }
     busy = true
     Task {
@@ -330,6 +354,7 @@ import AppKit
         display(try await receiver.status())
       } catch {
         session = Session()
+        if routing {failedRoute()}
         info = "Check IP, power and local network access"
         message = "Receiver did not confirm request"
       }
@@ -342,6 +367,8 @@ import AppKit
         "on": Command.on, "off": .off, "up": .up, "down": .down, "mute": .mute, "unmute": .unmute,
       ][key]
     else { return }
+    if cmd == .off {disable();resetRouting()}
+    if target != nil { sendHardware(cmd);return }
     perform {
       self.message = ""
       if cmd == .off { self.watch = RouteWatch() }
@@ -361,52 +388,49 @@ import AppKit
     }
   }
   @objc func route() {
-    if let target {
-      switchOutput(target)
-    } else {
-      perform { try await self.connect(automatic: false) }
+    guard !busy else{return}
+    recovery=Recovery()
+    retryRoute()
+  }
+  func switchOutput(_ e:Endpoint) {
+    guard !busy else{return}
+    busy=true
+    Task {
+      defer {busy=false}
+      if let hardware,profile.wake {
+        do {try await hardware.wake()} catch {message="Wake failed";failedRoute();return}
+      }
+      await finishConnection(e)
     }
   }
-  func switchOutput(_ e: Endpoint) {
-    guard !busy else { return }
-    busy = true
-    let previous = outputName()
-    Task {
-      defer { busy = false }
-      if await choose(e) {
-        armIfConnected()
-        if previous != e.label { previousOutput = previous }
-        message = ""
-      } else {
-        message = "Select " + e.label + " in Control Center → Sound"
-        if e.device == nil && !enabled && !AXIsProcessTrusted() {
-          _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+  func finishConnection(_ e:Endpoint) async {
+    let old=outputName()
+    let isolated=profile.isolated
+    let success = isolated ? await playerRoute(e.label) : await choose(e)
+    if success {
+      if !isolated && old != e.label {previousOutput=old}
+      message=isolated ? "Player route started":"Connected"
+      confirmRoute()
+    } else {
+      if !isolated {
+        message="Select "+e.label+" in Control Center → Sound"
+        if e.device==nil && !enabled && !AXIsProcessTrusted() && recovery.attempt==0 {
+          _=AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt":true] as CFDictionary)
         }
       }
+      failedRoute()
     }
   }
-  func connect(automatic: Bool) async throws {
-    message = "Waiting for receiver…"
-    let woke = try await receiver.wake()
-    if automatic && woke { session.owned = true }
-    if automatic && playing() != true {
-      message = "Playback stopped"
-      return
-    }
-    if outputName() != name { previousOutput = outputName() }
-    if await selectSound(name) {
-      armIfConnected()
-      message = "Mac audio routed to receiver"
-    } else {
-      message = "Select \(name) in Control Center → Sound"
-      if !automatic && !AXIsProcessTrusted() {
-        let opt = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
-        _ = AXIsProcessTrustedWithOptions(opt)
-      }
-    }
+  func connect(automatic:Bool) async throws {
+    message="Waiting for receiver…"
+    let woke=try await receiver.wake()
+    if automatic && woke {session.owned=true}
+    if automatic && playing() != true {message="Playback stopped";return}
+    await finishConnection(Endpoint(id:"air:"+name,label:name))
   }
   func tick() async {
     guard !configuring else { return }
+    maintainRoute()
     handleChange()
     if !busy && watch.expected == nil { armIfConnected() }
     if sleepTimer.consume(at: Date()) {
@@ -433,7 +457,7 @@ import AppKit
       if let target {
         switchOutput(target)
       } else {
-        perform { try await self.connect(automatic: true) }
+        perform(routing:true) { try await self.connect(automatic: true) }
       }
       return
     }
@@ -443,14 +467,15 @@ import AppKit
     do {
       let state = try await receiver.status()
       display(state)
-      var ours = state.on && state.input == "NET" && outputName() == name
+      var ours = state.on && state.input == "NET" && routeName == name
       if ours { ours = try await receiver.airplay() }
       if session.update(
         playing: active, now: ProcessInfo.processInfo.systemUptime, stillOurs: ours),
-        playing() == false, outputName() == name
+        playing() == false, routeName == name
       {
         session = Session()
         watch = RouteWatch()
+        resetRouting()
         try await receiver.send(.off)
         message = "Idle standby requested"
         if outputName() == name && !previousOutput.isEmpty { _ = await selectSound(previousOutput) }

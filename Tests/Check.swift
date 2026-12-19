@@ -8,6 +8,7 @@ import Foundation
         try await receiver.identity(), try await receiver.status(), try await receiver.airplay())
       return
     }
+    try features()
     for x in ["192.168.1.2", "10.1.1.1", "172.31.1.1"] { precondition(privateAddress(x)) }
     for x in ["172.32.0.1", "127.0.0.1", "10.1.1.1:80", "10.0.0.1/", "10.01.1.1", "::1", ""] {
       precondition(!privateAddress(x))

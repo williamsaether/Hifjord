@@ -69,7 +69,7 @@ func outputs() -> [Endpoint] {
     streams.mScope = kAudioDevicePropertyScopeOutput
     var count: UInt32 = 0
     guard AudioObjectGetPropertyDataSize(id, &streams, 0, nil, &count) == noErr, count > 0,
-      let uid = text(kAudioDevicePropertyDeviceUID), let name = text(kAudioObjectPropertyName)
+      let uid = text(kAudioDevicePropertyDeviceUID), !uid.hasPrefix("SoundJetty."), let name = text(kAudioObjectPropertyName)
     else { return nil }
     return Endpoint(id: "mac:" + uid, label: name, device: id)
   }

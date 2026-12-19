@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#092a37"><meta name="apple-mobile-web-app-capable" content="yes">
+<title>SoundJetty</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#07232d;color:#fffaf0;font:16px -apple-system,BlinkMacSystemFont,system-ui,sans-serif}
+main{max-width:460px;margin:auto;padding:max(20px,env(safe-area-inset-top)) 20px max(20px,env(safe-area-inset-bottom))}
+header,.line{display:flex;align-items:center;gap:10px}header{font-size:21px;letter-spacing:-.6px;font-weight:700}
+#state{margin-left:auto;color:#72efd2;font-size:13px;letter-spacing:0}
+section{padding:17px 0;border-bottom:1px solid #29515b}
+h1{font-size:28px;margin:6px 0;letter-spacing:-1px;overflow-wrap:anywhere}
+small,p{color:#afd0d5;margin:6px 0 12px;line-height:1.4}
+button{background:#143e4b;color:inherit;border:0;border-radius:14px;min-height:52px;font:600 16px system-ui;flex:1;touch-action:manipulation;cursor:pointer}
+button:active{background:#365e67}button:disabled{opacity:.45}
+.primary{background:#72efd2;color:#092a37}.hot{color:#ff9978}
+.line+.line{margin-top:10px}.wide{flex:1.65}.big{font-size:25px}strong{flex:1.35;text-align:center}
+[hidden]{display:none!important}#feedback{color:#ffb499;min-height:24px;margin:12px 0}button svg{width:22px;height:22px;vertical-align:middle;fill:currentColor}
+</style></head>
+<body><main>
+<header><svg width="36" height="36" viewBox="75 90 365 340" aria-hidden="true"><circle cx="353" cy="145" r="43" fill="#ff895e"/><path d="M108 237v38m60-104v170m60-221v272m60-155v72q0 77-60 83M348 245v41m60-67v46" fill="none" stroke="#72efd2" stroke-width="32" stroke-linecap="round"/></svg>SoundJetty<span id="state" role="status">Connecting</span></header>
+<section><small id="player">Your Mac</small><h1 id="track">Waiting for player</h1><p id="output"></p>
+<div class="line"><button data-c="previous" aria-label="Previous track"><svg viewBox="0 0 24 24"><path d="M4 4h3v16H4zm16 0L8 12l12 8z"/></svg></button>
+<button data-c="toggle" class="primary wide" id="toggle">Play / Pause</button>
+<button data-c="next" aria-label="Next track"><svg viewBox="0 0 24 24"><path d="M17 4h3v16h-3zM4 4l12 8-12 8z"/></svg></button></div>
+<div class="line"><button data-c="quieter" class="big" aria-label="Lower player volume">−</button><strong id="volume">Player</strong><button data-c="louder" class="big" aria-label="Raise player volume">+</button></div></section>
+<section id="hardware" hidden><small id="driver">Receiver</small><p id="details"></p>
+<div class="line"><button data-c="on">Power on</button><button class="hot" data-c="off">Standby</button></div>
+<div class="line"><button data-c="down" aria-label="Receiver volume down">Vol −</button><button data-c="mute">Mute</button><button data-c="unmute">Unmute</button><button data-c="up" aria-label="Receiver volume up">Vol +</button></div></section>
+<section><div class="line"><button data-c="connect" id="connect">Connect output</button><button data-c="sleep" id="timer">Sleep 30 min</button></div></section><p id="feedback" role="status"></p>
+</main><script>
+const el=id=>document.getElementById(id), key=location.hash.slice(1), buttons=[...document.querySelectorAll('button')];
+let queue=Promise.resolve(),pending=0;
+function send(c){
+ if(pending&&c==='status')return;
+ pending++;
+ queue=queue.then(async()=>{
+ try{
+ if(!key)throw Error('Scan a fresh QR code on your Mac.');
+ const r=await fetch('/api/'+c,{method:'POST',headers:{Authorization:'Bearer '+key},signal:AbortSignal.timeout(5500)});
+ if(!r.ok)throw Error('Scan a fresh QR code on your Mac.');
+ const s=await r.json();
+ for(const id of ['player','track','output','driver','details','volume','feedback'])el(id).textContent=s[id]||'';
+ el('state').textContent=s.busy?'Working…':'Connected';
+ el('toggle').textContent=s.playing?'Pause':'Play';
+ el('hardware').hidden=!s.driver;
+ el('connect').disabled=!s.selected||s.busy;
+ el('timer').dataset.c=s.timer?'cancel':'sleep';
+ el('timer').textContent=s.timer?'Cancel timer':'Sleep 30 min';
+ for(const b of document.querySelectorAll('#hardware button'))b.disabled=s.busy;
+ }catch(e){el('state').textContent='Offline';el('feedback').textContent=e.message}
+ finally{pending--}
+ });
+}
+for(const b of buttons)b.onclick=()=>{if(b.dataset.c==='off'&&!confirm('Put the receiver in standby?'))return;send(b.dataset.c)};
+send('status');setInterval(()=>{if(!document.hidden)send('status')},3500);
+</script></body></html>

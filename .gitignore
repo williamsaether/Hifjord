@@ -2,3 +2,8 @@
 .DS_Store
 *.app
 *.zip
+
+.pio/
+__pycache__/
+*.bin
+.venv/

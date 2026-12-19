@@ -55,8 +55,8 @@ struct Receiver {
     config.connectionProxyDictionary = [:]
     return URLSession(configuration: config, delegate: LocalOnly(), delegateQueue: nil)
   }()
-  func fetch(_ path: String) async throws -> Data {
-    guard privateAddress(ip), let url = URL(string: "http://\(ip)/goform/\(path)") else {
+  func fetch(_ path: String, root: String = "goform") async throws -> Data {
+    guard privateAddress(ip), let url = URL(string: "http://\(ip)/\(root)/\(path)") else {
       throw Problem.invalid
     }
     let (data, response) = try await Self.session.data(from: url)
