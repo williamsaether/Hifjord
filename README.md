@@ -8,6 +8,14 @@ Spotify on your phone  →  Hifjord on your network  →  AirPlay  →  old rece
 
 It is made for receivers like the Marantz M-CR610, which still work well but lost their streaming support. No cable to the receiver is needed. Hifjord uses [Spotify Soloist](https://developer.spotify.com/documentation/soloist), Spotify's own player for home-built devices. You need **Spotify Premium** to create the personal key it runs on.
 
+## Testers wanted!
+
+**Do you have an old AirPlay receiver? Please try Hifjord on it and tell us how it went.** So far it has only played on one physical receiver, a Marantz M-CR610. We would love to hear about any other model: Marantz, Denon, Yamaha, Onkyo, Pioneer or anything else with AirPlay.
+
+**[Report your receiver →](https://github.com/williamsaether/Hifjord/issues/new?title=Receiver%20test%3A%20&body=%2A%2AReceiver%20%28brand%20and%20model%29%3A%2A%2A%0A%2A%2AHifjord%20runs%20on%20%28for%20example%20Raspberry%20Pi%204%2C%20Mac%29%3A%2A%2A%0A%2A%2AHifjord%20version%3A%2A%2A%200.5.0%0A%0AWrite%20yes%2C%20no%20or%20not%20tried%3A%0A-%20Shows%20up%20in%20Spotify%3A%0A-%20Plays%20music%3A%0A-%20Turns%20on%20by%20itself%3A%0A-%20Volume%20follows%20Spotify%3A%0A-%20Shows%20the%20song%20on%20its%20display%3A%0A%0A%2A%2AAnything%20that%20went%20wrong%3A%2A%2A%0A%0APlease%20leave%20out%20your%20Spotify%20name%2C%20your%20Spotify%20key%20and%20your%20private%20phone%20link.%20Logs%20can%20contain%20them.%0A)** It takes a minute and you need a free GitHub account. "It just works" helps as much as a problem does.
+
+Start with a low volume. See [what has been tested so far](#tested-so-far).
+
 ## What runs where
 
 | Device | Spotify Connect | Sends music to an AirPlay receiver | Receiver power and phone remote |
@@ -91,7 +99,14 @@ Then run `systemctl --user enable --now hifjord` and `sudo loginctl enable-linge
 
 ## Tested so far
 
-On 64-bit ARM Linux, two virtual receivers have played different sound at the same time, using a stand-in for the Spotify player. Automated tests start Hifjord on Windows, macOS and Linux. Spotify plays on a physical Marantz M-CR610 from a Mac, including waking it. Other receivers, and running on a physical Raspberry Pi, still need testing. Please [open an issue](https://github.com/williamsaether/Hifjord/issues) with your receiver model and what happened.
+On 64-bit ARM Linux, two virtual receivers have played different sound at the same time, using a stand-in for the Spotify player. Automated tests start Hifjord on Windows, macOS and Linux. Spotify plays on a physical Marantz M-CR610 from a Mac, including waking it.
+
+| Receiver | Runs on | Result |
+| --- | --- | --- |
+| Marantz M-CR610 | Mac | Plays, wakes up, shows the song and follows Spotify's volume |
+| **Yours?** | | **[Tell us](#testers-wanted)** |
+
+Not tried on real equipment yet: any other receiver, two receivers at once, a Raspberry Pi, and receivers that refuse volume commands.
 
 ## Also here
 
