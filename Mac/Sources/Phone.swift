@@ -1,7 +1,7 @@
 import AppKit
 import CoreImage
 
-extension Jetty {
+extension Hifjord {
   func phoneMenu() {
     let m=submenu("Phone remote","iphone")
     if remote != nil {
@@ -13,9 +13,9 @@ extension Jetty {
       for ip in ips {option(m,"Start on "+ip,#selector(startSharing(_:)),ip,false)}
     }
     m.addItem(.separator())
-    option(m,"Get the ESP32 version…",#selector(openLite),"",false)
+    option(m,"Raspberry Pi and ESP32 versions…",#selector(openLite),"",false)
   }
-  @objc func openLite(){NSWorkspace.shared.open(URL(string:"https://github.com/williamsaether/SoundJetty/releases")!)}
+  @objc func openLite(){NSWorkspace.shared.open(URL(string:"https://github.com/williamsaether/Hifjord/releases")!)}
   @objc func stopSharing(){
     qrWindow?.close();qrWindow=nil
     remote?.stop();remote=nil
@@ -48,7 +48,7 @@ extension Jetty {
           let cg=CIContext().createCGImage(code,from:code.extent) else{return}
     qrWindow?.close()
     let panel=NSWindow(contentRect:NSRect(x:0,y:0,width:370,height:440),styleMask:[.titled,.closable],backing:.buffered,defer:false)
-    panel.isReleasedWhenClosed=false;panel.title="SoundJetty · Phone remote";panel.sharingType = .none
+    panel.isReleasedWhenClosed=false;panel.title="Hifjord · Phone remote";panel.sharingType = .none
     let paper=NSView(frame:NSRect(x:35,y:106,width:300,height:300))
     paper.wantsLayer=true;paper.layer?.backgroundColor=NSColor.white.cgColor
     let image=NSImageView(frame:NSRect(x:18,y:18,width:264,height:264))

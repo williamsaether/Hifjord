@@ -6,7 +6,7 @@ if ! command -v python3 >/dev/null; then
   exit 1
 fi
 # Use a fresh private directory on shared machines.
-envdir="$(mktemp -d "${TMPDIR:-/tmp}/soundjetty.XXXXXXXX")"
+envdir="$(mktemp -d "${TMPDIR:-/tmp}/hifjord.XXXXXXXX")"
 trap 'rm -rf -- "$envdir"' EXIT
 python3 -m venv "$envdir"
 "$envdir/bin/python" -m pip install --disable-pip-version-check -q -r requirements.txt

@@ -5,7 +5,7 @@ guard let image = NSImage(contentsOfFile: "Brand/mark.svg"),
   let bitmap = NSBitmapImageRep(data: data),
   let png = bitmap.representation(using: .png, properties: [:])
 else { exit(1) }
-try png.write(to: URL(fileURLWithPath: ".build/mark.png"))
+try png.write(to: URL(fileURLWithPath: "Mac/.build/mark.png"))
 
 func chunk(_ type: String, _ payload: Data) -> Data {
   var length = UInt32(payload.count + 8).bigEndian
@@ -25,4 +25,4 @@ for (size, kind) in [
   chunks.append(chunk(kind, rep.representation(using: .png, properties: [:])!))
 }
 try chunk("icns", chunks).write(
-  to: URL(fileURLWithPath: ".build/SoundJetty.app/Contents/Resources/SoundJetty.icns"))
+  to: URL(fileURLWithPath: "Mac/.build/Hifjord.app/Contents/Resources/Hifjord.icns"))

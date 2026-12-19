@@ -1,6 +1,6 @@
 import AppKit
 
-@MainActor final class Jetty: NSObject, NSApplicationDelegate, NSMenuDelegate {
+@MainActor final class Hifjord: NSObject, NSApplicationDelegate, NSMenuDelegate {
   let bar = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
   let menu = NSMenu()
   let prefs = UserDefaults.standard
@@ -30,8 +30,8 @@ import AppKit
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     bar.button?.image = NSImage(
-      systemSymbolName: "waveform.circle.fill", accessibilityDescription: "SoundJetty")
-    bar.button?.title = " SJ"
+      systemSymbolName: "waveform.circle.fill", accessibilityDescription: "Hifjord")
+    bar.button?.title = " HF"
     menu.delegate = self
     bar.menu = menu
     monitorOutput()
@@ -60,7 +60,7 @@ import AppKit
     if let target, let current = choices.first(where: { $0.id == target.id }) {
       self.target = current
     }
-    item("SoundJetty    ·    " + (selected.isEmpty ? "Choose an output" : selected))
+    item("Hifjord    ·    " + (selected.isEmpty ? "Choose an output" : selected))
     item("Mac output   ·   " + outputName())
     if target == nil && !name.isEmpty { item(info) }
     if busy { item("Connecting…") } else if !message.isEmpty { item(message) }
@@ -146,7 +146,7 @@ import AppKit
       if target==nil {item("Refresh status", #selector(refresh))}else{item("Check receiver power",#selector(probeHardware))}
     }
     item("Set up Marantz controls…", #selector(configure))
-    item("Quit SoundJetty", #selector(quit))
+    item("Quit Hifjord", #selector(quit))
   }
   func submenu(_ title: String, _ symbol: String) -> NSMenu {
     item(title)
@@ -289,7 +289,7 @@ import AppKit
     enabled = false
     session = Session()
     lastPlaying = false
-    bar.button?.title = " SJ"
+    bar.button?.title = " HF"
     if let activity {
       ProcessInfo.processInfo.endActivity(activity)
       self.activity = nil
@@ -311,14 +311,14 @@ import AppKit
     alert.informativeText =
       target != nil
       ? "Playback will switch all Mac audio to " + selected + ". Keep your Mac awake."
-      : "Playback can wake the receiver and route all Mac sound to it. After 15 minutes paused, SoundJetty can put a receiver it woke into standby. Keep the lid open. Only enable this on a shared speaker you intend to use."
+      : "Playback can wake the receiver and route all Mac sound to it. After 15 minutes paused, Hifjord can put a receiver it woke into standby. Keep the lid open. Only enable this on a shared speaker you intend to use."
     if profile.isolated {alert.informativeText="Route only the selected player when playback starts. Keep the Mac awake."}
     alert.addButton(withTitle: "Enable")
     alert.addButton(withTitle: "Cancel")
     NSApp.activate(ignoringOtherApps: true)
     guard alert.runModal() == .alertFirstButtonReturn else { return }
     enabled = true
-    bar.button?.title = " SJ •"
+    bar.button?.title = " HF •"
     activity = ProcessInfo.processInfo.beginActivity(
       options: [.idleSystemSleepDisabled], reason: "Follow playback")
     message = "Waiting for " + player.rawValue + " on this Mac"
@@ -488,7 +488,7 @@ import AppKit
 }
 MainActor.assumeIsolated {
   let app = NSApplication.shared
-  let controller = Jetty()
+  let controller = Hifjord()
   app.delegate = controller
   app.setActivationPolicy(.accessory)
   withExtendedLifetime(controller) { app.run() }

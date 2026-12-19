@@ -59,13 +59,13 @@ final class IsolatedOutput {
       description=CATapDescription(stereoMixdownOfProcesses:[id])
     }
     description.isPrivate=true
-    description.name="SoundJetty "+player.rawValue
+    description.name="Hifjord "+player.rawValue
     description.muteBehavior = .mutedWhenTapped
     guard AudioHardwareCreateProcessTap(description,&tap)==noErr else {stop();throw Problem.failed}
     let target=String(endpoint.id.dropFirst(4))
     let config:[String:Any]=[
-      kAudioAggregateDeviceNameKey:"SoundJetty private route",
-      kAudioAggregateDeviceUIDKey:"SoundJetty."+UUID().uuidString,
+      kAudioAggregateDeviceNameKey:"Hifjord private route",
+      kAudioAggregateDeviceUIDKey:"Hifjord."+UUID().uuidString,
       kAudioAggregateDeviceIsPrivateKey:true,
       kAudioAggregateDeviceMainSubDeviceKey:target,
       kAudioAggregateDeviceSubDeviceListKey:[[kAudioSubDeviceUIDKey:target,kAudioSubDeviceInputChannelsKey:0]],

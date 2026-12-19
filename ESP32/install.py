@@ -12,7 +12,7 @@ import sys
 import time
 
 HERE = Path(__file__).resolve().parent
-IMAGE = HERE / "soundjetty-wroom32.bin"
+IMAGE = HERE / "hifjord-wroom32.bin"
 DRIVERS = ("marantz", "denon", "yamaha", "onkyo")
 
 
@@ -41,7 +41,7 @@ def setup_line(ssid, password, ip, brand, token):
         raise ValueError("Use the receiver's private IPv4 address.")
     if brand not in DRIVERS or not re.fullmatch("[a-f0-9]{48}",token):
         raise ValueError("Invalid protocol or pairing code.")
-    return f"JETTY-SET {ssid.encode().hex()} {password.encode().hex()} {ip} {brand} {token}\n".encode()
+    return f"HIFJORD-SET {ssid.encode().hex()} {password.encode().hex()} {ip} {brand} {token}\n".encode()
 
 
 def read_until(port, prefix, seconds, probe=False):
@@ -49,7 +49,7 @@ def read_until(port, prefix, seconds, probe=False):
     next_probe = 0
     while time.monotonic() < end:
         if probe and time.monotonic() >= next_probe:
-            port.write(b"JETTY?\n")
+            port.write(b"HIFJORD?\n")
             next_probe = time.monotonic() + 1
         line = port.readline().strip()
         if line.startswith(prefix):
@@ -63,7 +63,7 @@ def configure(port):
     import serial
     import segno
     with serial.Serial(port, 115200, timeout=.4,write_timeout=3) as dev:
-        read_until(dev,b"SJ-LITE 1",12,True)
+        read_until(dev,b"HIFJORD-REMOTE 1",12,True)
         print("Wi-Fi settings go to this board over USB and are stored in its flash.")
         ssid = input("2.4 GHz Wi-Fi name: ")
         password = getpass.getpass("Wi-Fi password: ")
@@ -121,9 +121,9 @@ def main():
     if mode=="clear" and args.mode=="clear":
         import serial
         with serial.Serial(port,115200,timeout=.4) as dev:
-            read_until(dev,b"SJ-LITE 1",12,True)
+            read_until(dev,b"HIFJORD-REMOTE 1",12,True)
             if input("Type CLEAR to forget the saved settings: ")=="CLEAR":
-                dev.write(b"JETTY-CLEAR\n")
+                dev.write(b"HIFJORD-CLEAR\n")
                 read_until(dev,b"CLEARED",5)
         return
     if mode=="flash":

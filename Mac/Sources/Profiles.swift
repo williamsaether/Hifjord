@@ -1,6 +1,6 @@
 import AppKit
 
-extension Jetty {
+extension Hifjord {
   var profileKey:String {"profile."+(target?.id ?? "receiver:"+receiver.ip)}
   var profile:Profile {Profile.read(prefs.data(forKey:profileKey))}
   var hardware:Hardware? {
@@ -139,7 +139,7 @@ extension Jetty {
   }
 }
 
-extension Jetty {
+extension Hifjord {
   // Only pass a numeric index into AppleScript. Names are untrusted Bonjour data.
   func musicDevices(_ query:String)->[String] {
     guard let list=execute("return name of "+query),list.numberOfItems>0 else{return []}

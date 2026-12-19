@@ -60,7 +60,7 @@ enum ISCP {
     guard privateAddress(ip) else {throw Problem.invalid}
     return try await withCheckedThrowingContinuation { continuation in
       let conn=NWConnection(host:NWEndpoint.Host(ip),port:60128,using:.tcp)
-      let queue=DispatchQueue(label:"SoundJetty.eISCP")
+      let queue=DispatchQueue(label:"Hifjord.eISCP")
       var completed=false, data=Data()
       func end(_ result:Result<String,Error>) {
         guard !completed else{return}

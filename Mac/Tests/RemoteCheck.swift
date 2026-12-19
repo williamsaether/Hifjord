@@ -18,7 +18,7 @@ import Foundation
       if !token.isEmpty{req.setValue("Bearer "+token,forHTTPHeaderField:"Authorization")}
       if let origin {req.setValue(origin,forHTTPHeaderField:"Origin")}
       let (data,response)=try await URLSession.shared.data(for:req)
-      if path=="/" {precondition(String(decoding:data,as:UTF8.self).contains("SoundJetty"))}
+      if path=="/" {precondition(String(decoding:data,as:UTF8.self).contains("Hifjord"))}
       return (response as! HTTPURLResponse).statusCode
     }
     for (path,token,method,result) in [("/","","GET",200),("/api/on","","POST",403),("/api/on","wrong","POST",403),("/api/unlisted",key,"POST",403),("/api/toggle",key,"GET",403),("/api/status",key,"POST",200),("/api/toggle",key,"POST",200)]{

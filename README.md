@@ -1,74 +1,93 @@
-![SoundJetty — Your audio outputs, one menu away](Brand/header.svg)
+![Hifjord — Spotify Connect for the receiver you already own](Brand/header.svg)
 
-**SoundJetty** puts Mac audio outputs, nearby AirPlay speakers and playback controls in the menu bar. Use it with Spotify or Apple Music, or just switch outputs. No special receiver required.
+**Hifjord** makes an old network receiver show up in Spotify. It runs on a computer in your home, such as a Raspberry Pi 2, a home server or a Mac. Anyone on your Wi-Fi can then pick the receiver in the Spotify app and press play.
 
-No Mac running all day? [SoundJetty Lite](Lite/README.md) puts receiver controls and a phone remote on an ESP32-WROOM-32 board. It does not play audio.
-
-## Try it
-
-Build with Xcode Command Line Tools on a recent Mac. Developed on Apple silicon with Swift 6.4.
-
-```sh
-git clone https://github.com/williamsaether/SoundJetty.git
-cd SoundJetty
-./build.sh
-open .build/SoundJetty.app
+```
+Spotify on your phone  →  Hifjord on your network  →  AirPlay  →  old receiver
 ```
 
-1. Click **SJ → Choose output**. Select a Mac output or a nearby AirPlay destination. Switching affects **all Mac audio** unless you use player-only routing below. Start at a low volume.
-2. Choose **Pin this output** to move it to the top. Use **Return to** to switch back after a successful change.
-3. Under **Player**, choose Spotify or Music. Open the player, allow Automation when prompted, then try the transport controls or adjust player volume in five-point steps.
-4. Choose **Sleep timer** to pause the selected app after 15, 30, 45, 60 or 90 minutes. Changing players or quitting cancels the timer. If the Mac sleeps, the timer runs when it wakes.
+It is made for receivers like the Marantz M-CR610, which still work well but lost their streaming support. No cable to the receiver is needed. You need **Spotify Premium**.
 
-## Route only the player
+## What runs where
 
-**Route only Spotify to** (or Music) sends that player to the chosen output while other apps keep the normal Mac output. Open the player first and allow System Audio Recording when prompted. SoundJetty passes the audio through and does not save it. This works with outputs the Mac lists as audio devices. AirPlay speakers work here only with Apple Music. Spotify over AirPlay still has to use the Mac-wide output.
+| Device | Spotify Connect | Sends music to an AirPlay receiver | Receiver power and phone remote |
+| --- | --- | --- | --- |
+| Raspberry Pi 2 or newer, Linux server | Yes | Yes | Yes |
+| Mac | Yes | Yes | Yes |
+| Windows PC | Yes | No, plays through the PC | Yes |
+| Raspberry Pi 1 / Zero | Yes | No, plays through the Pi | Yes |
+| [ESP32-WROOM-32](ESP32/README.md) | **No** | **No audio at all** | Yes |
+| Arduino Uno and similar | No, far too little memory | No | No |
 
-## Output profiles
+## Install
 
-Each output keeps its own profile under **Output profile**:
+You need Python 3.8 or newer. There are no Python packages to install.
 
-- **Player volume on connect** sets a starting level.
-- **Connect at launch** selects the output when SoundJetty opens.
-- **Reconnect if lost** retries after 2, 5, 12 and 30 seconds, then stops. Choosing another output cancels it, and **Pause on output change** takes priority.
-- **Receiver** adds power, mute and volume for Denon or Marantz (legacy HTTP), Yamaha MusicCast or Onkyo eISCP receivers. Support varies by model. **Wake on connect** powers the receiver on first.
+**Raspberry Pi and Linux**
 
-## Phone remote
+```sh
+sudo apt install git python3 libasound2 libatomic1
+git clone https://github.com/williamsaether/Hifjord.git
+cd Hifjord/Server
+python3 hifjord.py setup
+python3 hifjord.py
+```
 
-Choose **Phone remote → Start on** your Mac's address and scan the QR code on the same Wi-Fi. No phone app is needed. It is off until you start it, and stopping it invalidates the link. The link uses unencrypted local HTTP, and anyone who has it can control playback, volume and receiver power, so use it only on a trusted network.
+On newer Debian and Ubuntu releases the sound library is called `libasound2t64`.
 
-## When a speaker goes quiet
+**Mac:** run `brew install go-librespot` first, then the same commands from `git clone`.
 
-**Check connection…** compares the selected destination with the Mac’s actual output and reads the player’s state and volume. It also checks power, input, mute and the AirPlay display for the optional receiver. These are status checks. No microphone, recording or test sound is involved.
+**Windows:** install Python from python.org, download this repository, open a terminal in `Server`, then run `py hifjord.py setup` and `py hifjord.py`.
 
-**Pause on output change** is optional. Turn it on with the player open and the desired output connected, or connect through SoundJetty afterwards. Once armed, leaving that output outside SoundJetty pauses the selected player and stops automatic routing. This includes manual changes in Control Center. It reacts after macOS reports the change, so a brief sound can escape. Reconnect through SoundJetty to rearm. The preference persists across launches.
+Setup lists the AirPlay receivers it finds and asks for a starting volume. **Start low.** Then open Spotify on your phone, tap the devices button and choose the receiver.
 
-## Follow playback
+**Docker on Linux**
 
-**Follow Spotify** or **Follow Music** switches to your selected destination when playback starts. The menu shows the current track and artist while following. The dot beside SJ means automation is on. It checks the selected player every three seconds and prevents idle system sleep. Keep a laptop lid open. Switching players or destinations turns off following.
+```sh
+docker build -t hifjord Server
+docker run --rm -it --network host -v hifjord:/data hifjord setup
+docker run -d --name hifjord --restart unless-stopped --network host -v hifjord:/data hifjord
+```
 
-For phone control, sign in to Spotify on the Mac and select **the Mac’s name** in Spotify on your phone. The official Mac app handles streaming. SoundJetty has no Spotify credentials or independent Connect endpoint. The start of a track can play through the previous output while a speaker wakes. Connect before pressing play for a quiet start.
+### Start automatically on Linux
 
-| Destination | How it works |
-| --- | --- |
-| Built-in speakers, USB, HDMI, connected Bluetooth devices | Selects the default output through Core Audio. Pair Bluetooth speakers in macOS first. |
-| AirPlay speakers and receivers | Finds local AirPlay and RAOP advertisements with Bonjour. Pin Sound in the Mac menu bar and allow Accessibility for automatic selection. If the exact name is missing, use Control Center → Sound. Some advertised devices may be unavailable to macOS. |
-| Marantz M-CR610 | Optional direct power, mute, receiver volume and idle standby using the local network. Choose the dedicated entry for these controls. |
+Save this as `~/.config/systemd/user/hifjord.service`, with the path to your copy:
 
-## Optional receiver integration
+```ini
+[Service]
+ExecStart=/usr/bin/python3 %h/Hifjord/Server/hifjord.py
+Restart=on-failure
+RestartSec=15
 
-Choose **Set up Marantz controls** and enter the private IPv4 address from Setup → Network → Network Information. Enable Network Control on the receiver for standby wake. See the [receiver manual](https://manuals.marantz.com/MCR610/EU/EN/download.php?filename=/MCR610/EU/EN/pdf/MCR610_EU_EN.pdf#page=87).
+[Install]
+WantedBy=default.target
+```
 
-Only a receiver woken by automatic routing is eligible for standby after 15 minutes of idle playback. The app checks the network input, AirPlay display and Mac output. Losing status or changing input cancels ownership. Other apps sharing that same output can be interrupted, so disable following for shared listening. A manual wake leaves power management to you. Quitting leaves the output selected.
+Then run `systemctl --user enable --now hifjord` and `sudo loginctl enable-linger $USER`.
 
-## Privacy and verification
+## What it does
 
-Settings and favorites live in macOS preferences. Local Network access supports speaker discovery and receiver control. The optional receiver protocol uses unencrypted HTTP on your trusted LAN. Accessibility is only used for the Sound menu. No telemetry or cloud backend. Builds are locally signed and rebuilding can require granting permissions again.
+- **Keeps the start of the song.** Music waits while the receiver powers on.
+- **Turns the receiver on and off.** This works with the Marantz M-CR610, older Denon and Marantz models, Yamaha MusicCast and Onkyo eISCP. Standby comes 15 minutes after the music stops, only if Hifjord turned the receiver on and nobody has changed its input.
+- **Lets go when you are done.** After 20 seconds of silence the AirPlay connection closes, so others can use the receiver.
+- **Phone remote.** Setup prints a private link with playback, volume, power and a sleep timer. Show it again with `python3 hifjord.py link`. Install `python3-segno` to get a QR code too.
 
-- `./build.sh` runs offline checks, builds the app and verifies the signature.
-- `bash Tests/remote.sh` checks the phone remote on loopback, including rejected and expired links.
-- `bash Tests/scripts.sh` compiles the player commands without executing them. Requires both players installed.
-- `.build/check <receiver-ip>` is an optional read-only Marantz status probe.
-- To check Bonjour and Core Audio discovery, run `xcrun swiftc Sources/{Outputs,Route}.swift Tests/Discovery.swift -o .build/discover && .build/discover` in zsh or bash after building.
+## Good to know
 
-Experimental release. Discovery and Marantz status have been verified on a Mac. Automatic AirPlay selection depends on the macOS menu layout and still needs end-to-end testing. Player-only routing and the Denon, Yamaha and Onkyo controls pass offline checks but have not been tested with real playback or hardware. No affiliation with the device or player vendors.
+- Pausing and skipping take a couple of seconds to reach the receiver, because AirPlay buffers audio.
+- Spotify can refuse some tracks or accounts in unofficial players. Those tracks are skipped.
+- Receivers that need an AirPlay password or Apple TV pairing are not supported.
+- The phone remote uses unencrypted HTTP on port 8090. Use it on a network you trust and never forward the port. Settings and the saved Spotify login are in `~/.config/hifjord`, readable only by your user. There is no telemetry.
+
+## Tested so far
+
+The whole path from audio pipe to AirPlay has been tested on 32-bit and 64-bit ARM Linux against a virtual receiver. Automated tests start Hifjord on Windows, macOS and Linux. Spotify playback to a physical receiver, and running on a physical Raspberry Pi, still need testing. Please [open an issue](https://github.com/williamsaether/Hifjord/issues) with your receiver model and what happened.
+
+## Also here
+
+- [Hifjord for Mac](Mac/README.md): an optional menu bar app for switching Mac audio outputs.
+- [Hifjord Remote for ESP32](ESP32/README.md): receiver power and volume from a tiny board. **It cannot play music and has no Spotify Connect.**
+
+## Credits
+
+Hifjord downloads and runs [go-librespot](https://github.com/devgianlu/go-librespot) (GPL-3.0) for Spotify and [libraop](https://github.com/philippe44/libraop) (MIT) for AirPlay. It is not affiliated with Spotify, Apple or any receiver maker.

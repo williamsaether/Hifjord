@@ -8,9 +8,9 @@ import sys
 
 here = Path(__file__).resolve().parent
 build = here / ".pio/build/esp32"
-dist = here / ".pio/SoundJetty-Lite"
+dist = here / ".pio/Hifjord-Remote"
 dist.mkdir(exist_ok=True, parents=True)
-binary = dist / "soundjetty-wroom32.bin"
+binary = dist / "hifjord-wroom32.bin"
 packages = Path(os.environ.get("PLATFORMIO_PACKAGES_DIR", Path.home()/".platformio/packages"))
 ota = packages/"framework-arduinoespressif32/tools/partitions/boot_app0.bin"
 for name in ("bootloader.bin", "firmware.bin"):

@@ -1,7 +1,7 @@
 import AppKit
 import CoreAudio
 
-extension Jetty {
+extension Hifjord {
   func monitorOutput() {
     var addr = AudioObjectPropertyAddress(
       mSelector: kAudioHardwarePropertyDefaultOutputDevice,
@@ -63,7 +63,7 @@ extension Jetty {
       let actual = routeName
       lines.append("Audio route · " + (actual.isEmpty ? "Unavailable" : actual))
       if selected.isEmpty {
-        lines.append("Choose an output in SoundJetty.")
+        lines.append("Choose an output in Hifjord.")
       } else if actual != selected {
         lines.append("Target · " + selected)
         if !choices.contains(where: { $0.label == selected }) {

@@ -44,13 +44,13 @@ bool valid() {
          driver == "onkyo";
 }
 void readSetup(const String &line) {
-  if (line == "JETTY?") {
-    Serial.println("SJ-LITE 1");
+  if (line == "HIFJORD?") {
+    Serial.println("HIFJORD-REMOTE 1");
     if (WiFi.status() == WL_CONNECTED)
       Serial.println("IP " + WiFi.localIP().toString());
     return;
   }
-  if (line == "JETTY-CLEAR") {
+  if (line == "HIFJORD-CLEAR") {
     prefs.clear();
     WiFi.disconnect(true, true);
     Serial.println("CLEARED");
@@ -58,10 +58,10 @@ void readSetup(const String &line) {
     ESP.restart();
     return;
   }
-  if (!line.startsWith("JETTY-SET "))
+  if (!line.startsWith("HIFJORD-SET "))
     return;
   String fields[5];
-  int start = 10;
+  int start = 12; // After "HIFJORD-SET "
   for (int i = 0; i < 5; i++) {
     int end = i == 4 ? (int)line.length() : line.indexOf(' ', start);
     if (end <= start) {
@@ -232,16 +232,16 @@ void api() {
 }
 void setup() {
   Serial.begin(115200);
-  prefs.begin("jetty", false);
+  prefs.begin("hifjord", false);
   ssid = prefs.getString("network", "");
   password = prefs.getString("password", "");
   host = prefs.getString("receiver", "");
   driver = prefs.getString("driver", "");
   key = prefs.getString("key", "");
-  Serial.println("SJ-LITE 1");
+  Serial.println("HIFJORD-REMOTE 1");
   if (!valid())
     return;
-  hostname = String("soundjetty-") +
+  hostname = String("hifjord-") +
              String((uint32_t)(ESP.getEfuseMac() >> 24) & 0xffffff, HEX);
   WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
