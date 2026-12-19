@@ -660,7 +660,10 @@ def setup():
             print("Downloading the AirPlay sender (libraop)...")
             install("cliraop", download(SENDER + build, SENDER_SHA[build]))
         check_starts(HOME / "cliraop")
-    name = ask("Name shown in Spotify", speaker or "Hifjord")
+    # Old receivers can still list their own retired Spotify entry, so never reuse their exact name.
+    name = ask("Name shown in Spotify", speaker + " Hifjord" if speaker else "Hifjord")
+    if name == speaker:
+        raise ValueError("Use a different name than the receiver. Spotify may already list that one as unsupported.")
     known = "marantz" if address and address["txt"].get("am") == "M-CR610" else "none"
     driver = ask("Power control: " + " / ".join(DRIVERS), known).lower()
     if driver not in DRIVERS:
