@@ -339,6 +339,37 @@ class Player(unittest.TestCase):
                 speaker.listen(speaker.process)
                 self.assertEqual(bool(speaker.broken), lost)
 
+    @unittest.skipIf(os.name == "nt", "AirPlay requires a Unix pipe")
+    def test_slow_capture_recovers_without_restarting_airplay(self):
+        with tempfile.TemporaryDirectory() as home, patch("hifjord.HOME", Path(home)), patch("builtins.print"):
+            speaker = hf.Speaker({"speaker": "Amp", "slot": 0}, engine=self.engine)
+            self.addCleanup(os.close, speaker.source)
+            frame = struct.pack("<ff", .5, -.25)
+            block = frame * 1024
+            def report(delays, current=True):
+                lines = b"connected to amp, player latency is 1250 ms\n"
+                for i, delay in enumerate(delays, 5):
+                    lines += b"at 1.0 (%d ms after start), played %d ms\n" % (i*1000, i*1000-1250-delay)
+                proc = Mock(stderr=io.BytesIO(lines), stdin=io.BytesIO())
+                if current:
+                    speaker.process = proc
+                speaker.listen(proc)
+            report([10, 200, 10])
+            speaker.write(block)
+            self.assertEqual(speaker.process.stdin.getvalue(), block)
+            report([120, 121, 122])
+            for _ in range(10):
+                speaker.write(block)
+            sent = speaker.process.stdin.getvalue()
+            self.assertGreater(len(sent), len(block)*10)
+            self.assertLessEqual(len(sent), len(block)*10*1.005)
+            self.assertEqual(sent, frame * (len(sent)//8))
+            self.assertIsNone(speaker.broken)
+            report([20, 15, 10])
+            report([200]*5, current=False)
+            speaker.write(block)
+            self.assertEqual(speaker.process.stdin.getvalue(), block)
+
     @unittest.skipIf(os.name == "nt", "Receivers are not supported on Windows")
     def test_tells_the_receiver_what_is_playing(self):
         with tempfile.TemporaryDirectory() as home, patch("hifjord.HOME", Path(home)):
@@ -464,6 +495,31 @@ class Player(unittest.TestCase):
         self.assertTrue(hf.private("192.168.1.2"))
         for ip in ("8.8.8.8", "127.0.0.1", "localhost", "", "192.168.1.2:80"):
             self.assertFalse(hf.private(ip))
+
+
+class ClockTests(unittest.TestCase):
+    def test_hour_of_slow_capture(self):
+        clock = hf.StreamClock()
+        # 32 missing frames per second would exhaust 1250 ms in under 29 minutes.
+        block = struct.pack("<ff", .25, -.5) * (44100 - 32)
+        deficit = worst = 0
+        with patch("builtins.print"):
+            for second in range(3600):
+                clock.observe(deficit * 1000 // 44100)
+                deficit += 44100 - len(clock.adjust(block)) // 8
+                worst = max(worst, deficit)
+        self.assertLess(worst, 4410)
+        self.assertGreaterEqual(deficit, 0)
+
+    def test_stereo_ramp(self):
+        clock = hf.StreamClock()
+        clock.observe(100)
+        block = b"".join(struct.pack("ff", i, -i) for i in range(512))
+        frames = list(struct.iter_unpack("ff", clock.adjust(block)))
+        self.assertEqual(len(frames), 513)
+        self.assertTrue(all(l == -r for l, r in frames))
+        self.assertTrue(all(0 < b[0]-a[0] <= 1 for a, b in zip(frames, frames[1:])))
+        self.assertEqual((frames[0][0], frames[-1][0]), (0, 511))
 
 
 class SenderCompatibility(unittest.TestCase):

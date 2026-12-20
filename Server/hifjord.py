@@ -293,6 +293,54 @@ def discover(seconds=3, wanted=None):
     return speakers_in(found)
 
 
+class StreamClock:
+    """Keep captured audio inside the AirPlay playout buffer without restarting the stream."""
+
+    def __init__(self):
+        self.interval = 0
+        self.remaining = 0
+
+    def observe(self, lag_ms):
+        # Ignore scheduling jitter. Recover by stretching 0.2% or 0.4% until caught up.
+        old = self.interval
+        if lag_ms <= 40:
+            self.interval = 0
+        elif lag_ms >= 80:
+            self.interval = 256 if lag_ms >= 160 else 512
+        if old != self.interval:
+            print("Hifjord: audio behind by %d ms, extra frame interval %d" % (lag_ms, self.interval), flush=True)
+
+    def adjust(self, data):
+        interval = self.interval
+        if not interval:
+            self.remaining = 0
+            return data
+        # Insert one stereo frame by interpolating a short window. Both channels
+        # use the same fractional position. Never split a frame between writes.
+        frames = len(data) // 8
+        self.remaining += frames
+        if self.remaining < interval or frames < 32:
+            return data
+        count = min(self.remaining // interval, frames // 32)
+        self.remaining -= count * interval
+        result = bytearray()
+        start = 0
+        for j in range(count):
+            at = j * frames // count * 8
+            result.extend(data[start:at])
+            window = memoryview(data)[at:at + 256].cast("f")
+            result.extend(data[at:at + 8])
+            for n in range(1, 32):
+                left = n * 2
+                weight = n / 32
+                result.extend(struct.pack("=ff", *(
+                    window[k] + weight * (window[k - 2] - window[k]) for k in (left, left + 1))))
+            result.extend(data[at + 248:at + 256])
+            start = at + 256
+        result.extend(data[start:])
+        return result
+
+
 class Speaker:
     """Reads audio from the player and sends it to one AirPlay receiver.
 
@@ -312,6 +360,7 @@ class Speaker:
         self.since = self.heard = self.resumed = 0
         self.connecting = False
         self.notes = self.told_song = self.told_at = self.told_volume = None  # What the receiver was told.
+        self.clock = StreamClock()
         self.broken = None  # Why the current connection can no longer be used.
         self.pipe.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         if not self.pipe.exists():
@@ -343,6 +392,7 @@ class Speaker:
         self.process = subprocess.Popen(command + [self.address["ip"], "-"], stdin=subprocess.PIPE, stderr=subprocess.PIPE,
                                         pass_fds=[outlet])
         os.close(outlet)
+        self.clock = StreamClock()
         self.broken = None
         threading.Thread(target=self.listen, args=(self.process,), daemon=True).start()
         self.report("")
@@ -351,9 +401,21 @@ class Speaker:
     def listen(self, process):
         """The sender keeps running after the receiver drops it, and only says so here."""
         connected = False
+        latency = None
+        recent = []
+        clock = self.clock
         for line in process.stderr:
             if b"ms after start), played" in line:  # Every second.
+                timing = re.search(rb"([0-9]+) ms after start\), played ([0-9]+) ms", line)
+                if timing and latency is not None and process is self.process:
+                    lag = int(timing[1]) - int(timing[2]) - latency
+                    recent = recent[-2:] + [lag]
+                    if len(recent) == 3:
+                        clock.observe(min(recent))
                 continue
+            ready = re.search(rb"player latency is ([0-9]+) ms", line)
+            if ready:
+                latency = int(ready[1])
             print(line.decode("utf-8", "replace").rstrip(), flush=True)
             connected = connected or b"connected to" in line
             # No response means it is gone. Refusing an optional request is harmless and reads differently.
@@ -460,7 +522,7 @@ class Speaker:
 
     def write(self, data):
         try:
-            self.process.stdin.write(data)
+            self.process.stdin.write(self.clock.adjust(data))
             self.process.stdin.flush()
             return True
         except OSError:  # The sender stopped.
