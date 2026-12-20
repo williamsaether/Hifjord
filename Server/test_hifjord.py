@@ -249,6 +249,119 @@ class Player(unittest.TestCase):
             speaker.begin(0)
             self.assertEqual(order, [("pause",)])  # Never plays to nobody.
 
+    @unittest.skipIf(os.name == "nt", "AirPlay requires a Unix pipe")
+    def test_manual_stop_beats_residual_audio_and_recovery(self):
+        with tempfile.TemporaryDirectory() as home, patch("hifjord.HOME", Path(home)):
+            s = hf.Speaker({"speaker": "Amp", "slot": 0}, self.server.prepare, engine=self.engine)
+            self.addCleanup(os.close, s.source)
+            self.server.speaker = s
+            self.server.owned = True
+            self.engine.playing = True
+            s.process = Mock()
+            s.since = s.resumed = hf.time.monotonic()
+            self.server.check_connection(s.since + 1)
+            s.begin = Mock()
+            s.describe = Mock()
+            chunks = [b"music", b"leftover", b"still buffered"]
+            def read(wait):
+                s.stopping = len(chunks) == 1
+                return chunks.pop()
+            s.read = read
+            s.run()
+            s.begin.assert_not_called()
+            self.assertFalse(self.server.owned)
+            self.assertEqual(self.engine.calls, [("pause",)])
+            self.assertFalse(self.server.prepare())
+            self.assertFalse(FakeReceiver.on)
+            self.assertTrue(s.blocked)
+            s.new_play()
+            self.assertTrue(self.server.prepare())
+            self.assertTrue(FakeReceiver.on)
+
+    def test_recovery_cannot_wake_or_reclaim_an_input(self):
+        s = self.server.speaker = Mock(process=None, blocked=False, can_wake=False)
+        self.assertFalse(self.server.prepare())
+        self.assertFalse(FakeReceiver.on)
+        FakeReceiver.on, FakeReceiver.source = True, "CD"
+        self.server.source = "NET"
+        s.blocked = False
+        self.assertFalse(self.server.prepare())
+        self.assertTrue(s.blocked)
+        self.assertFalse(any("PWON" in path for path in FakeReceiver.seen))
+
+    def test_off_during_warm_up_cancels_connection(self):
+        self.server.speaker = Mock(process=None, blocked=False, can_wake=True)
+        self.receiver.state = Mock(side_effect=[(False, "NET"), (True, "NET"), (False, "NET")])
+        self.receiver.send = Mock()
+        self.assertFalse(self.server.prepare())
+        self.receiver.send.assert_called_once_with("on")
+        self.assertFalse(self.server.owned)
+        self.assertTrue(self.server.speaker.blocked)
+
+    def test_remote_off_cancels_pending_wake(self):
+        s = self.server.speaker = Mock(process=None, blocked=False, can_wake=True)
+        self.engine.playing = True
+        self.receiver.state = Mock(return_value=(False, "NET"))
+        self.receiver.send = Mock()
+        self.server.press("off")
+        self.assertTrue(s.blocked)
+        self.assertFalse(self.server.prepare())
+        self.assertEqual(self.engine.calls, [("pause",)])
+        self.receiver.send.assert_called_once_with("off")
+
+    def test_device_transfer_during_wake_stops_retries(self):
+        self.server.speaker = Mock(process=None, blocked=False, can_wake=True)
+        self.server.engine = Mock(state={"is_active": True, "status": "paused"})
+        self.receiver.state = Mock(return_value=(False, "NET"))
+        def transfer(button):
+            self.server.engine.state["is_active"] = False
+        self.receiver.send = Mock(side_effect=transfer)
+        self.assertFalse(self.server.prepare())
+        self.receiver.send.assert_called_once_with("on")
+
+    def test_only_fresh_play_rearms_after_manual_stop(self):
+        with tempfile.TemporaryDirectory() as home, patch("hifjord.HOME", Path(home)):
+            engine = hf.Engine({"name": "Amp", "speaker": "", "slot": 0})
+            engine.new_play = Mock()
+            engine.note({"is_active": True, "status": "playing"})
+            engine.note({"status": "playing"})
+            engine.note({"status": "buffering"})
+            engine.note({"status": "playing"})
+            engine.new_play.assert_not_called()
+            engine.note({"status": "paused"})
+            engine.note({"status": "playing"})
+            engine.new_play.assert_called_once()
+
+    @unittest.skipIf(os.name == "nt", "AirPlay requires a Unix pipe")
+    def test_paused_audio_cannot_start_a_sender(self):
+        with tempfile.TemporaryDirectory() as home, patch("hifjord.HOME", Path(home)):
+            s = hf.Speaker({"speaker": "Amp", "slot": 0}, self.server.prepare, engine=self.engine)
+            self.addCleanup(os.close, s.source)
+            self.server.speaker = s
+            s.begin = Mock()
+            def residual(wait):
+                s.stopping = True
+                return b"audio left over after pause"
+            s.read = residual
+            s.run()
+            s.begin.assert_not_called()
+            self.assertFalse(FakeReceiver.on)
+
+    @unittest.skipIf(os.name == "nt", "AirPlay requires a Unix pipe")
+    def test_power_off_during_discovery_prevents_airplay_start(self):
+        with tempfile.TemporaryDirectory() as home, patch("hifjord.HOME", Path(home)):
+            s = hf.Speaker({"speaker": "Amp", "slot": 0}, self.server.prepare, engine=self.engine)
+            self.addCleanup(os.close, s.source)
+            self.server.speaker, s.ready = s, self.server.ready
+            FakeReceiver.on = True
+            def turn_off(*args):
+                FakeReceiver.on = False
+                return {"Amp": {"ip": "127.0.0.1", "port": 1, "txt": {}}}
+            with patch("hifjord.discover", side_effect=turn_off), patch("hifjord.subprocess.Popen") as start:
+                self.assertFalse(s.connect())
+                self.assertTrue(s.blocked)
+                start.assert_not_called()
+
     def test_keeps_waking_a_receiver_that_ignores_the_first_command(self):
         sent = []
         self.receiver.send = lambda button: sent.append(button)

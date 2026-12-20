@@ -359,6 +359,8 @@ class Speaker:
         self.process, self.address, self.stopping = None, None, False
         self.since = self.heard = self.resumed = 0
         self.connecting = False
+        self.blocked, self.can_wake = False, True
+        self.ready = lambda: True
         self.notes = self.told_song = self.told_at = self.told_volume = None  # What the receiver was told.
         self.clock = StreamClock()
         self.broken = None  # Why the current connection can no longer be used.
@@ -369,11 +371,19 @@ class Speaker:
         self.source = os.open(str(self.pipe), os.O_RDWR)
         self.thread = threading.Thread(target=self.run, daemon=True)
 
+    def new_play(self):
+        # Our own pause/seek/play handshake must never grant another wake.
+        if not self.connecting and not self.process:
+            self.blocked, self.can_wake = False, True
+
     def connect(self):
-        self.prepare()
+        if self.blocked or self.prepare() is False:
+            return False
         self.address = discover(3, self.name).get(self.name) or self.address
         if not self.address:
             self.report("Cannot find " + self.name)
+            return False
+        if self.blocked or not self.ready():
             return False
         txt = self.address["txt"]
         if self.amp:
@@ -507,6 +517,9 @@ class Speaker:
                 break
         else:
             return self.report("Cannot connect to " + self.name)
+        if self.blocked or not self.ready():
+            self.drop()
+            return
         if self.amp:
             # Some Marantz units reset to zero when switching to AirPlay.
             time.sleep(1)
@@ -517,7 +530,7 @@ class Speaker:
         state = self.engine.state  # None just after a start: the position is unknown, but it was playing here.
         if state and state["is_active"]:
             self.engine.send("seek", position)
-        if state is None or state["is_active"]:  # Not if playback moved elsewhere meanwhile.
+        if not self.blocked and (state is None or state["is_active"]):
             self.engine.send("play")
 
     def write(self, data):
@@ -538,6 +551,10 @@ class Speaker:
                 if now - self.heard > 1:
                     self.resumed = now
                 self.heard = now
+            if self.blocked:
+                if self.process:
+                    self.drop()
+                continue
             if self.process:
                 if self.broken:
                     self.drop()
@@ -556,10 +573,12 @@ class Speaker:
                         self.report("Lost " + self.name + ", reconnecting")
                 elif data:
                     self.describe()
-            elif sound:
+            elif sound and is_playing(self.engine.state):
                 self.connecting = True
-                self.begin(len(data))
-                self.connecting = False
+                try:
+                    self.begin(len(data))
+                finally:
+                    self.connecting = False
 
     def stop(self):
         self.stopping = True
@@ -577,6 +596,7 @@ class Engine:
         self.process, self.watcher, self.built = None, None, 0
         self.retry, self.update = 0, 0
         self.state, self.problem, self.chosen = None, "", lambda: None
+        self.new_play = lambda: None
         self.most = config.get("max", 100)  # The receiver is never set louder than this.
         self.own_volume = config.get("volume") == "spotify"  # Spotify changes the sound, and the receiver keeps its volume.
         self.buffer = 11025 if self.own_volume else 44100  # Frames. Such a change is heard only after the buffer, so keep it short.
@@ -658,6 +678,8 @@ class Engine:
         self.state = state
         if self.capture and "volume" in event:
             self.follow(state["volume"])
+        if before and is_playing(state) and (not before["is_active"] or before["status"] == "paused"):
+            self.new_play()
         if before and state["is_active"] and not before["is_active"]:
             self.chosen()
 
@@ -822,11 +844,24 @@ class Server:
         self.deadline = None
         self.feedback, self.details, self.checked = "", "", 0
 
+    def cancelled(self):
+        if not self.speaker:
+            return False
+        if self.speaker.blocked:
+            return True
+        state = self.engine.state
+        if state and not state["is_active"]:
+            self.cancel_session("Playback moved to another device")
+            return True
+        return False
+
     def wake(self):
         if self.receiver.state()[0]:
             return
         for attempt in range(45):  # An M-CR610 ignores commands for about 20 seconds after it was switched off.
             try:
+                if self.cancelled():
+                    return
                 if attempt % 2 == 0:
                     self.receiver.send("on")
                 time.sleep(1)
@@ -834,11 +869,16 @@ class Server:
             except OSError:  # Some receivers drop the network while starting.
                 time.sleep(1)
                 continue
+            if self.cancelled():
+                return
             if on:
                 self.owned, self.input, self.input_at, self.stuck = True, None, None, 0
                 self.feedback = "Receiver woken"
                 if self.receiver.driver in ("marantz", "denon"):
-                    time.sleep(WARM_UP)
+                    for _ in range(WARM_UP):
+                        if self.cancelled():
+                            return
+                        time.sleep(1)
                 return
         self.feedback = "Receiver did not wake"
 
@@ -872,17 +912,20 @@ class Server:
     def check_connection(self, now):
         """Notice when someone switches the receiver off or chooses another input."""
         process = self.speaker.process
-        if not process or self.speaker.connecting or now - self.speaker.since < 10:  # The input may still be settling.
-            self.source = None
+        if not process:
             return
         on, source = self.receiver.state()
         if process is not self.speaker.process:
             return
-        self.source = self.source or source
         if not on:
-            self.speaker.broken = "The receiver was switched off"
-        elif source != self.source:
-            self.speaker.broken = "Someone chose another input"
+            self.cancel_session("The receiver was switched off")
+            return
+        if self.speaker.connecting or now - self.speaker.since < 10:
+            self.source = None  # The input may still be settling.
+            return
+        self.source = self.source or source
+        if source and source != self.source:
+            self.cancel_session("Someone chose another input")
         elif not is_playing(self.engine.state):
             self.shown = None
         elif now - self.speaker.since < 60:
@@ -911,10 +954,48 @@ class Server:
         else:
             self.feedback = "The receiver does not play. Switch it off and on"
 
+    def cancel_session(self, reason):
+        self.owned, self.idle_since, self.input, self.input_at = False, None, None, None
+        self.source = self.shown = self.deadline = None
+        if self.speaker:
+            already = self.speaker.blocked
+            self.speaker.blocked, self.speaker.can_wake = True, False
+            self.speaker.broken = reason
+            if not already and is_playing(self.engine.state):
+                self.attempt(lambda: self.engine.send("pause"))
+        self.feedback = reason + ". Press play to connect again"
+
+    def ready(self):
+        if self.cancelled():
+            return False
+        if not self.receiver:
+            return True
+        try:
+            on, source = self.receiver.state()
+        except (OSError, KeyError, ValueError):
+            self.cancel_session("Cannot confirm receiver power")
+            return False
+        if not on:
+            self.cancel_session("The receiver was switched off")
+        elif self.source and source and self.source != source:
+            self.cancel_session("Someone chose another input")
+        return not self.speaker.blocked
+
     def prepare(self):
-        if self.receiver:
-            with self.lock:
-                self.attempt(self.wake)
+        if not self.receiver:
+            return True
+        with self.lock:
+            if not self.speaker:
+                return self.attempt(self.wake)
+            if self.cancelled():
+                return False
+            if self.speaker.can_wake:
+                self.speaker.can_wake = False
+                self.source = None
+                if not self.attempt(self.wake):
+                    self.cancel_session("Cannot confirm receiver power")
+                    return False
+            return self.ready()
 
     def note_input(self):
         self.input = self.receiver.state()[1]
@@ -966,7 +1047,9 @@ class Server:
             action = lambda: self.receiver.send(button)
         else:
             return False
-        if not self.lock.acquire(blocking=False):
+        if button == "off" and self.speaker:
+            self.cancel_session("The receiver was switched off")
+        if not self.lock.acquire(blocking=button == "off" and bool(self.speaker)):
             self.feedback = "Busy, try again"
             return True
         try:
@@ -1345,6 +1428,8 @@ class Unit:
         self.speaker = Speaker(config, self.server.prepare, self.report, self.engine) if config["speaker"] else None
         if self.speaker:
             self.server.speaker, self.engine.chosen = self.speaker, self.speaker.refresh
+            self.speaker.ready = self.server.ready
+            self.engine.new_play = self.speaker.new_play
         self.silent_since = None
         self.thread = threading.Thread(target=self.run, daemon=True)
 
