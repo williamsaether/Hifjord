@@ -1,5 +1,5 @@
 diff --git a/src/cliraop.c b/src/cliraop.c
-index 0cb8e3c..38f4129 100644
+index 0cb8e3c..01111a3 100644
 --- a/src/cliraop.c
 +++ b/src/cliraop.c
 @@ -11,6 +11,7 @@
@@ -10,9 +10,12 @@ index 0cb8e3c..38f4129 100644
  #include <stdlib.h>
  #include <string.h>
  #include "platform.h"
-@@ -73,6 +74,8 @@ static int print_usage(char *argv[])
+@@ -71,8 +72,10 @@ static int print_usage(char *argv[])
+ 	printf("usage: %s <options> <server_ip> <filename ('-' for stdin)>\n"
+ 			   "\t[-ntp <file>] write current NTP in <file> and exit\n"
  			   "\t[-p <port number>]\n"
- 			   "\t[-v <volume> (0-100)]\n"
+-			   "\t[-v <volume> (0-100)]\n"
++			   "\t[-v <volume> (0-100, -1 leaves the receiver's own volume alone)]\n"
  			   "\t[-l <latency> (frames]\n"
 +			   "\t[-c <descriptor>] (read song information and volume from this open descriptor)\n"
 +			   "\t[-f] (input is 32-bit float instead of 16-bit)\n"
@@ -28,7 +31,7 @@ index 0cb8e3c..38f4129 100644
 +// Hifjord: one command per line on a separate descriptor, fields split by tabs.
 +//   song <title> <artist> <album>
 +//   progress <elapsed ms> <duration ms>
-+//   volume <0-100> <gain>    (volume of the receiver itself, gain undoes what the player took away)
++//   volume <0-100> <gain>    (volume of the receiver itself, -1 leaves it alone; gain undoes what the player took away)
 +static float gain = 1, next_gain = 1;
 +static int gain_wait;
 +
@@ -57,7 +60,7 @@ index 0cb8e3c..38f4129 100644
 +		} else if (!strcmp(field[0], "volume")) {
 +			int volume = atoi(field[1]);
 +			next_gain = atof(field[2]);
-+			if (!raopcl_set_volume(raopcl, raopcl_float_volume(volume < 0 ? 0 : volume > 100 ? 100 : volume))) {
++			if (volume >= 0 && !raopcl_set_volume(raopcl, raopcl_float_volume(volume > 100 ? 100 : volume))) {
 +				LOG_ERROR("receiver volume refused", NULL);
 +				next_gain = 1;
 +			}
@@ -108,6 +111,15 @@ index 0cb8e3c..38f4129 100644
  		} else if (!strcmp(argv[i],"-w")) {
  			wait=atoi(argv[++i]);
  		} else if(!strcmp(argv[i],"-l")) {
+@@ -297,7 +366,7 @@ int main(int argc, char *argv[]) {
+ 			LOG_ERROR("Cannot connect to AirPlay device %s:%hu, check firewall & port", inet_ntoa(player.addr), port);
+ 			goto exit;
+ 		case RAOP_NEW_CONNECTION:
+-			raopcl_set_volume(raopcl, raopcl_float_volume(volume));
++			if (volume >= 0) raopcl_set_volume(raopcl, raopcl_float_volume(volume));
+ 			break;
+ 		case RAOP_ALREADY_CONNECTED:
+ 		default:
 @@ -326,11 +395,19 @@ int main(int argc, char *argv[]) {
  	start = raopcl_get_ntp(NULL);
  	status = PLAYING;
