@@ -50,7 +50,7 @@ class FakeOnkyo(socketserver.StreamRequestHandler):
 
 
 class FakeEngine:
-    problem, capture, level, slider = "", None, 44, 50
+    problem, capture, level, slider, own_volume, buffer = "", None, 44, 50, False, 44100
 
     def __init__(self):
         self.playing, self.calls = False, []
@@ -363,42 +363,53 @@ class Player(unittest.TestCase):
             speaker.finish()
 
     def test_volume_range(self):
-        self.assertEqual([hf.receiver_volume(v) for v in (0, 1, 25, 40, 100)], [0, 1, 1, 20, 100])
-        for level in (1, 20, 50, 100):
-            self.assertLessEqual(abs(hf.receiver_volume(hf.slider_for(level)) - level), 1)
+        self.assertEqual([hf.receiver_volume(v) for v in (0, 12, 37, 56, 100)], [0, 2, 11, 17, 100])
+        volumes = [hf.receiver_volume(v) for v in range(101)]
+        self.assertEqual(volumes, sorted(volumes))
+        for level in range(1, 101):
+            self.assertGreaterEqual(hf.slider_for(level), hf.AUDIBLE)
+            self.assertLessEqual(abs(hf.receiver_volume(hf.slider_for(level)) - max(2, level)), 3, level)
+        for half in (hf.math.floor, hf.math.ceil):  # A phone's button is one step, however the halves are rounded.
+            pressed = [hf.receiver_volume(half(at * 6.25)) for at in range(2, 10)]
+            shown = [sum(stop <= level for stop in hf.STOPS) for level in pressed]
+            self.assertEqual(shown, list(range(shown[0], shown[0] + 8)))
 
     @unittest.skipIf(os.name == "nt", "Receivers are not supported on Windows")
-    def test_one_button_press_is_one_step(self):
+    def test_volume_follows_the_slider(self):
         with tempfile.TemporaryDirectory() as home, patch("hifjord.HOME", Path(home)), patch("hifjord.capture_for"), \
-                patch("hifjord.threading.Timer"):
-            def engine(**more):
-                made = hf.Engine(dict({"name": "Amp", "speaker": "Amp", "slot": 0, "level": 20}, **more))
-                made.send = Mock(return_value=True)
-                return made
-
-            def levels(made, *sliders):
+                patch("hifjord.threading.Timer") as timer:
+            def moves(*sliders, **more):
+                """The volume after each change, and where Hifjord moved the slider afterwards."""
+                amp = hf.Engine(dict({"name": "Amp", "speaker": "Amp", "slot": 0, "level": 11}, **more))
+                amp.send = Mock(return_value=True)
                 seen = []
                 for slider in sliders:
-                    made.note({"volume": slider})
-                    seen.append(made.level)
-                return seen
-            amp = engine()
-            self.assertEqual(levels(amp, 40, 44, 50, 56), [20, 21, 23, 25])
-            amp.move_slider()  # The slider goes where 25 belongs, which is no change of volume.
-            amp.send.assert_called_once_with("volume", 44)
-            self.assertEqual(levels(amp, 44, 37), [25, 23])
-            amp.move_slider()
-            self.assertEqual(levels(amp, 31), [21])  # Pressed before the phone knew about the move.
-            self.assertEqual(hf.STOPS[:9], [0, 2, 4, 6, 8, 11, 13, 15, 17])  # Measured.
-            for at, level in enumerate(hf.STOPS[1:-3], 1):  # From every position, whether or not the phone rounds it first.
-                for phone in (hf.slider_for(level), round(hf.slider_for(level) / 6.25) * 6.25):
-                    for direction in (1, -1):
-                        amp = engine(level=level)
-                        target = min(100, round(phone + direction * 6.25 - 0.01))
-                        self.assertEqual(levels(amp, hf.slider_for(level), target)[-1], hf.STOPS[at + direction], (level, target))
-            self.assertEqual(levels(engine(), 40, 37), [20, 20])  # Only rounded by the phone.
-            self.assertEqual(levels(engine(), 40, 70, 0), [20, 60, 0])  # Dragged.
-            self.assertEqual(levels(engine(max=17), 40, 100, 94, 100), [17, 17, 15, 17])
+                    timer.reset_mock()
+                    amp.note({"volume": slider})
+                    seen.append(amp.level)
+                if timer.called:
+                    amp.move_slider(*timer.call_args[0][2])
+                return seen, [call[0][1] for call in amp.send.call_args_list]
+            self.assertEqual(moves(44, 50, 100, 56, 12, 0), ([13, 15, 100, 17, 2, 0], []))  # It stays where it was put.
+            self.assertEqual(moves(50, 8), ([15, 2], [12]))  # Dragged to where the player is silent.
+            self.assertEqual(moves(12, 6), ([2, 0], [0]))  # One press below the lowest.
+            self.assertEqual(moves(0, 6), ([0, 2], [12]))
+            self.assertEqual(moves(100, 50, max=17), ([17, 15], []))
+            amp = hf.Engine({"name": "Amp", "speaker": "Amp", "slot": 0, "level": 11})
+            amp.send = Mock(return_value=True)
+            for level in (13, 15, 17, 19):  # The phone remote.
+                amp.step(1)
+                amp.move_slider(*timer.call_args[0][2])
+                amp.note({"volume": amp.moving})
+                self.assertEqual((amp.level, amp.moving), (level, None))
+            # The receiver keeps its own volume.
+            self.assertEqual(moves(44, 8, volume="spotify"), ([-1, -1], [12]))
+            amp = hf.Engine({"name": "Amp", "speaker": "Amp", "slot": 0, "level": 11, "volume": "spotify"})
+            for slider, direction, target in ((50, 1, 56), (98, 1, 100), (12, -1, 0), (0, 1, 12)):
+                amp.slider = slider
+                amp.step(direction)
+                self.assertEqual(timer.call_args[0][2], (target,))
+            self.assertEqual((hf.make_up(50, True), hf.make_up(50)), (2, 8))
 
     def test_old_player_is_renewed_when_quiet(self):
         with tempfile.TemporaryDirectory() as home, patch("hifjord.HOME", Path(home)):
@@ -453,6 +464,33 @@ class Player(unittest.TestCase):
         self.assertTrue(hf.private("192.168.1.2"))
         for ip in ("8.8.8.8", "127.0.0.1", "localhost", "", "192.168.1.2:80"):
             self.assertFalse(hf.private(ip))
+
+
+class SenderCompatibility(unittest.TestCase):
+    def test_restore_only_a_connection_reset(self):
+        receiver = hf.Receiver("marantz", "localhost")
+        for before, after, expected in [(3, 0, True), (3, 2, False), (0, 0, False),
+                                         (None, 0, False), (3, None, False), (6, 0, False)]:
+            with patch("hifjord.socket.create_connection") as connect:
+                sock = connect.return_value.__enter__.return_value
+                sock.recv.side_effect = [b"" if after is None else ("MV%02d\r" % after).encode(), b"MV03\r"]
+                receiver.restore_volume(before, 5)
+                writes = [call.args[0] for call in sock.sendall.call_args_list]
+                self.assertEqual(b"MV03\r" in writes, expected)
+
+    @patch("hifjord.this_computer", return_value=("player", "macos-arm64"))
+    def test_upgrade_sender_once(self, computer):
+        with tempfile.TemporaryDirectory() as folder, patch.object(hf, "HOME", Path(folder)), \
+                patch("hifjord.platform.system", return_value="Darwin"), patch("hifjord.install_mac_helper"), \
+                patch("hifjord.check_starts"), patch("hifjord.download", return_value=b"new sender") as fetch, \
+                patch.dict(hf.SENDER_SHA, {"macos-arm64": hf.hashlib.sha256(b"new sender").hexdigest()}):
+            sender = hf.HOME / hf.SENDER_NAME
+            sender.write_bytes(b"old sender")
+            hf.install_output()
+            hf.install_output()
+            fetch.assert_called_once_with("https://github.com/williamsaether/Hifjord/releases/download/sender-2/"
+                                          "airplay-sender-macos-arm64", hf.SENDER_SHA["macos-arm64"])
+            self.assertEqual(sender.read_bytes(), b"new sender")
 
 
 if __name__ == "__main__":

@@ -12,7 +12,7 @@ It is made for receivers like the Marantz M-CR610, which still work well but los
 
 Hifjord is a shared project, not a product. There are far too many old receivers for one person to own, so it gets better when people who use it add what they know. **Anyone is welcome to open issues, send pull requests and help decide where it goes.**
 
-- **Got a receiver?** [Add it to the list](https://github.com/williamsaether/Hifjord/issues/new?title=Receiver%20test%3A%20&body=%2A%2AReceiver%20%28brand%20and%20model%29%3A%2A%2A%0A%2A%2AHifjord%20runs%20on%20%28for%20example%20Raspberry%20Pi%204%2C%20Mac%29%3A%2A%2A%0A%2A%2AHifjord%20version%3A%2A%2A%200.5.1%0A%0AWrite%20yes%2C%20no%20or%20not%20tried%3A%0A-%20Shows%20up%20in%20Spotify%3A%0A-%20Plays%20music%3A%0A-%20Turns%20on%20by%20itself%3A%0A-%20Volume%20follows%20Spotify%3A%0A-%20Shows%20the%20song%20on%20its%20display%3A%0A%0A%2A%2AAnything%20that%20went%20wrong%3A%2A%2A%0A%0APlease%20leave%20out%20your%20Spotify%20name%2C%20your%20Spotify%20key%20and%20your%20private%20phone%20link.%20Logs%20can%20contain%20them.%0A), whether it worked or not.
+- **Got a receiver?** [Add it to the list](https://github.com/williamsaether/Hifjord/issues/new?title=Receiver%20test%3A%20&body=%2A%2AReceiver%20%28brand%20and%20model%29%3A%2A%2A%0A%2A%2AHifjord%20runs%20on%20%28for%20example%20Raspberry%20Pi%204%2C%20Mac%29%3A%2A%2A%0A%2A%2AHifjord%20version%3A%2A%2A%200.5.2%0A%0AWrite%20yes%2C%20no%20or%20not%20tried%3A%0A-%20Shows%20up%20in%20Spotify%3A%0A-%20Plays%20music%3A%0A-%20Turns%20on%20by%20itself%3A%0A-%20Volume%20follows%20Spotify%3A%0A-%20Shows%20the%20song%20on%20its%20display%3A%0A%0A%2A%2AAnything%20that%20went%20wrong%3A%2A%2A%0A%0APlease%20leave%20out%20your%20Spotify%20name%2C%20your%20Spotify%20key%20and%20your%20private%20phone%20link.%20Logs%20can%20contain%20them.%0A), whether it worked or not.
 - **Found a bug or have an idea?** [Open an issue](https://github.com/williamsaether/Hifjord/issues).
 - **Want to change something?** Fork it and send a pull request. [CONTRIBUTING.md](CONTRIBUTING.md) shows where things are and how to run the tests.
 
@@ -85,9 +85,15 @@ Then run `systemctl --user enable --now hifjord` and `sudo loginctl enable-linge
 - **Turns the receiver on and off.** This works with the Marantz M-CR610, older Denon and Marantz models, Yamaha MusicCast and Onkyo eISCP. Standby comes 15 minutes after the music stops, only if Hifjord turned the receiver on and nobody has changed its input.
 - **Reconnects when you choose it again in Spotify.** If someone switches the receiver off or picks another input, Spotify pauses instead of taking it back.
 - **Lets go when you are done.** After 20 seconds of silence the AirPlay connection closes, so others can use the receiver.
-- **Spotify's volume sets the receiver's own volume.** One press of a phone's volume button is one step. Dragging the slider makes bigger changes, and full slider means full volume. To set a limit, add `"max": 30` to the receiver in `config.json`. Receivers that refuse volume commands get the volume from Hifjord instead.
+- **Volume control.** By default the Spotify slider changes the receiver's volume. Start low. Full slider means full receiver volume unless you add a limit such as `"max": 30` to the receiver in `config.json`. Zero mutes playback. Soloist was silent below 12% in testing, so low nonzero settings normally move to 12%. One volume step down from the minimum mutes playback.
 - **Shows the song, artist and time** on receivers with a display.
 - **Phone remote.** Setup prints a private link with playback, volume, power and a sleep timer. Show it again with `python3 hifjord.py link`. Install `python3-segno` to get a QR code too.
+
+### Keep the receiver knob independent
+
+Add `"volume": "spotify"` to the receiver in `~/.config/hifjord/config.json` (Docker uses `/data/config.json`) and restart Hifjord. Set the physical volume low first. Spotify now adjusts the audio stream. The receiver's knob sets the loudest level you can reach, and the receiver control setting `max` does not apply. This mode uses a shorter AirPlay buffer, which may be less reliable on busy networks.
+
+Some Marantz M-CR610 units reset to zero when AirPlay connects. Optionally add `"restore_volume_up_to": 3` alongside `"volume": "spotify"` with the Marantz driver. Hifjord restores the previous knob level only if it was between 1 and 3 and the receiver now reports zero. A previous level above 3 is left unrestored. Remove both settings to return to receiver control.
 
 ## Good to know
 

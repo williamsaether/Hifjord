@@ -5,8 +5,8 @@
 <key>CFBundleExecutable</key><string>Hifjord</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>Hifjord.icns</string>
-<key>CFBundleVersion</key><string>5</string>
-<key>CFBundleShortVersionString</key><string>0.5.1</string>
+<key>CFBundleVersion</key><string>6</string>
+<key>CFBundleShortVersionString</key><string>0.5.2</string>
 <key>LSUIElement</key><true/>
 <key>NSBonjourServices</key><array><string>_airplay._tcp</string><string>_raop._tcp</string></array>
 <key>NSLocalNetworkUsageDescription</key><string>Discover AirPlay outputs and control an optional Marantz receiver.</string>

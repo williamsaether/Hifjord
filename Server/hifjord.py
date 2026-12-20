@@ -59,13 +59,13 @@ KEY_PAGE = "https://developer.spotify.com/dashboard/soloist"
 REFRESH = 30 * 86400
 EXPIRED = 10  # The player's exit code for a build that is too old.
 # Built from Server/sender by the Sender workflow.
-SENDER = "https://github.com/williamsaether/Hifjord/releases/download/sender-1/airplay-sender-"
+SENDER = "https://github.com/williamsaether/Hifjord/releases/download/sender-2/airplay-sender-"
 SENDER_NAME = "airplay-sender"
 SENDER_SHA = {
-    "linux-aarch64": "38be458ba31bc8c98cddf9640665dbc4b860caf8dae08e8099d64acc5faae7c9",
-    "linux-arm": "fa2872a2743af4503f218c376e79037d6ab3d3b9f9ade0acf781a468bcbba7cb",
-    "linux-x86_64": "a9634beb31a84cec1c164ad4cd932b2514cd41edd8ed36437ca260f52c3dec82",
-    "macos-arm64": "19301d22f46f6f04de5f889364672639eb88890d6f6502ae4550c89e9a2340fc",
+    "linux-aarch64": "1a8f51bf7d50cc0c341f1aeee6f4e47bfd2e0c1b49d9ffc0c1d071ae21b805e5",
+    "linux-arm": "41329240fc83fe4bae3e2d1c7d72081c943ed039a323d5e2bc723d3217726d6c",
+    "linux-x86_64": "3ba53949d534b50eb5901007abefd84e91fd2915e530e42354c645175d3ee757",
+    "macos-arm64": "54800bb25da5655736aa53b8755725f81eb40e3268c068226dd181365d2f6a68",
 }
 # (system, machine, bits): player build, AirPlay sender build.
 BUILDS = {
@@ -144,6 +144,35 @@ class Receiver:
         if not power:
             raise OSError("Unexpected receiver reply")
         return power.group(1) == "ON", source and source.group(1)
+
+    def master_volume(self, restore=None):
+        """Read or restore a two-digit M-CR610 volume. Ignore incomplete replies."""
+        try:
+            with socket.create_connection((self.ip, self.telnet_port), timeout=1) as sock:
+                sock.sendall(b"MV?\r")
+                reply = b""
+                while len(reply) < 4096:
+                    data = sock.recv(1024)
+                    if not data:
+                        break
+                    reply += data
+                    found = re.search(rb"(?:^|\r)MV(\d{2})\r", reply)
+                    if found:
+                        level = int(found[1])
+                        if level == 0 and restore:
+                            # A second connection here is refused by the M-CR610.
+                            sock.sendall(("MV%02d\r" % restore).encode())
+                            restore = None
+                            reply = reply[found.end():]
+                            continue
+                        return level
+        except OSError:
+            pass
+        return None
+
+    def restore_volume(self, before, ceiling):
+        if before and 0 < before <= ceiling:
+            self.master_volume(before)
 
     def display(self):
         """Return (title, time) as a Denon or Marantz shows them while it plays, or None if it cannot tell."""
@@ -273,6 +302,10 @@ class Speaker:
 
     def __init__(self, config, prepare=lambda: None, report=lambda text: None, engine=None):
         self.name = config["speaker"]
+        self.restore_limit = config.get("restore_volume_up_to", 0)
+        self.amp = None
+        if self.restore_limit and config.get("volume") == "spotify" and config.get("driver") == "marantz":
+            self.amp = Receiver("marantz", config["ip"])
         self.prepare, self.report, self.engine = prepare, report, engine
         self.pipe = player_folder(config) / "audio"
         self.process, self.address, self.stopping = None, None, False
@@ -294,10 +327,14 @@ class Speaker:
             self.report("Cannot find " + self.name)
             return False
         txt = self.address["txt"]
+        if self.amp:
+            self.before_connect = self.amp.master_volume()
+        sender = HOME / SENDER_NAME
         outlet, self.notes = os.pipe()
         os.set_blocking(self.notes, False)
         self.told_song = self.told_at = self.told_volume = None
-        command = [str(HOME / SENDER_NAME), "-f", "-c", str(outlet), "-p", str(self.address["port"]), "-v", str(self.engine.level)]
+        command = [str(sender), "-f", "-c", str(outlet), "-p", str(self.address["port"]), "-v", str(self.engine.level),
+                   "-l", str(self.engine.buffer)]
         for flag, key in (("-t", "et"), ("-m", "md"), ("-o", "am")):
             if txt.get(key):
                 command += [flag, txt[key]]
@@ -340,7 +377,7 @@ class Speaker:
     def describe(self):
         """Tell the receiver the volume and what is playing, when that changed."""
         volume = self.engine.level, self.engine.slider
-        if volume != self.told_volume and self.tell("volume\t%d\t%.3f\n" % (volume[0], make_up(volume[1]))):
+        if volume != self.told_volume and self.tell("volume\t%d\t%.3f\n" % (volume[0], make_up(volume[1], volume[0] < 0))):
             self.told_volume = volume
         state = self.engine.state
         if not state or not state["song"] or not is_playing(state):
@@ -351,7 +388,7 @@ class Speaker:
             fields = [re.sub(r"\s+", " ", text).encode()[:240].decode("utf-8", "ignore") for text in (title, artist, album)]
             lines += "song\t" + "\t".join(fields) + "\n"
         if self.told_song != state["song"] or self.told_at != state["position"]:
-            elapsed = max(0, self.engine.position() - 1250)  # What is heard now, behind AirPlay's buffer.
+            elapsed = max(0, self.engine.position() - 250 - self.engine.buffer * 10 // 441)  # What is heard now, behind AirPlay's buffer.
             lines += "progress\t%d\t%d\n" % (elapsed, duration)
         if lines and self.tell(lines):
             self.told_song, self.told_at = state["song"], state["position"]
@@ -408,6 +445,10 @@ class Speaker:
                 break
         else:
             return self.report("Cannot connect to " + self.name)
+        if self.amp:
+            # Some Marantz units reset to zero when switching to AirPlay.
+            time.sleep(1)
+            self.amp.restore_volume(self.before_connect, self.restore_limit)
         while self.read(0):  # Sound from before the connection.
             pass
         self.since = self.heard = self.resumed = time.monotonic()
@@ -475,7 +516,9 @@ class Engine:
         self.retry, self.update = 0, 0
         self.state, self.problem, self.chosen = None, "", lambda: None
         self.most = config.get("max", 100)  # The receiver is never set louder than this.
-        self.start_level = min(config.get("level", 20), self.most)
+        self.own_volume = config.get("volume") == "spotify"  # Spotify changes the sound, and the receiver keeps its volume.
+        self.buffer = 11025 if self.own_volume else 44100  # Frames. Such a change is heard only after the buffer, so keep it short.
+        self.start_level = -1 if self.own_volume else min(config.get("level", 20), self.most)
         self.settle = None
         self.reset_volume()
         self.command = [engine_path(), "-n", config["name"], "-D", str(self.folder), "-C", str(self.folder / "cache"),
@@ -558,47 +601,42 @@ class Engine:
 
     def reset_volume(self):
         self.level = self.start_level  # Volume of the receiver.
-        self.slider = self.moved_from = slider_for(self.level)  # Spotify's, and where it was before Hifjord moved it.
+        self.slider = 50 if self.own_volume else slider_for(self.level)  # Spotify's.
         self.moving = None
 
     def follow(self, slider):
-        """Work out the receiver's volume from Spotify's slider.
-
-        A phone's volume buttons move the slider by a sixteenth, far too much for one press. So a press
-        becomes one step on the receiver, and the slider is then moved to where that volume belongs.
-        """
+        """Set the receiver's volume from Spotify's slider, and leave the slider where it was put."""
         before, self.slider = self.slider, slider
+        if self.settle:
+            self.settle.cancel()
         if slider == self.moving:
             self.moving = None
             return
-        # A phone can round the position it was given, or press before it knows about it.
-        echo = slider == PRESSES[round(before / 6.25)]
-        press = 0 if echo else pressed(before, slider) or pressed(self.moved_from, slider)
-        if slider == 0:
-            self.level = 0
-        elif press:
-            self.level = min(self.most, next_stop(self.level, press))
-        elif not echo and slider != before:
+        if 0 < slider < AUDIBLE:  # Silent here. One press below the lowest volume means off, anything else the lowest.
+            slider = 0 if before in (12, 13) and slider in (6, 7) else AUDIBLE
+            self.place_slider(slider, 0.7)  # Wait until the finger has left it.
+        if not self.own_volume:
             self.level = min(self.most, receiver_volume(slider))
-        if not echo:
-            self.place_slider(0.7)  # Wait until the finger has left it.
 
     def step(self, direction):
+        if self.own_volume:
+            target = min(100, self.slider + 6 * direction)
+            self.place_slider(target if target >= AUDIBLE else AUDIBLE if direction > 0 else 0, 0)
+            return True
         self.level = min(self.most, next_stop(self.level, direction))
-        self.place_slider(0)
+        self.place_slider(slider_for(self.level), 0)
         return True
 
-    def place_slider(self, delay):
+    def place_slider(self, target, delay):
         if self.settle:
             self.settle.cancel()
-        self.settle = threading.Timer(delay, self.move_slider)
+        self.settle = threading.Timer(delay, self.move_slider, (target,))
         self.settle.daemon = True
         self.settle.start()
 
-    def move_slider(self):
-        target = slider_for(self.level)
+    def move_slider(self, target):
         if target != self.slider:
-            self.moved_from, self.moving = self.slider, target
+            self.moving = target
             if not self.send("volume", target):
                 self.moving = None
 
@@ -895,7 +933,7 @@ class Server:
             title = status["track"] or "Choose " + self.config["name"] + " in Spotify"
         volume = "Player"
         if status and status["volume"] is not None:
-            volume += " · %d%%" % (self.engine.level if self.engine.capture else status["volume"])
+            volume += " · %d%%" % (self.engine.level if self.engine.capture and not self.engine.own_volume else status["volume"])
         return {"player": "Spotify Connect" if self.engine else "", "playing": is_playing(status), "track": title,
                 "volume": volume, "output": self.config.get("speaker") or "This computer", "selected": False, "busy": self.lock.locked(),
                 "driver": DRIVERS[self.receiver.driver] if self.receiver else "", "details": self.details,
@@ -903,8 +941,10 @@ class Server:
 
 
 AUDIBLE = 12  # The player sends no sound at all at 10% and below.
-LOWEST = 25  # Slider position of the lowest volume, with room below it for a few quick presses.
-PRESSES = [0, 6, 12, 19, 25, 31, 37, 44, 50, 56, 62, 69, 75, 81, 87, 94, 100]  # Where a phone's volume buttons stop.
+# Spotify's slider and the receiver's volume. A phone's volume button moves the slider by a sixteenth, and those are the
+# positions here. Up to 56% one press is one step on an M-CR610. Above that the steps grow, to reach full volume at the end.
+CURVE = [(0, 0), (12, 2), (19, 4), (25, 6), (31, 8), (37, 11), (44, 13), (50, 15), (56, 17), (62, 21), (69, 26), (75, 32),
+         (81, 40), (87, 50), (94, 70), (100, 100)]
 # Volumes where the display of an M-CR610 goes up by one, as measured. About 2% for other receivers.
 STOPS = [0] + [math.ceil(n * 2.1 - 0.42) for n in range(1, 48)]
 
@@ -915,26 +955,28 @@ def next_stop(level, direction):
     return next((stop for stop in reversed(STOPS) if stop < level), 0)
 
 
+def along(points, x):
+    """Read a value off a line through these points."""
+    for (x0, y0), (x1, y1) in zip(points, points[1:]):
+        if x <= x1:
+            return round(y0 + (x - x0) * (y1 - y0) / (x1 - x0))
+    return points[-1][1]
+
+
 def receiver_volume(slider):
-    """Spread the part of the slider above LOWEST over the receiver's whole range."""
-    return max(1, round((slider - LOWEST) * 100 / (100 - LOWEST))) if slider else 0
+    return along(CURVE, slider)
 
 
 def slider_for(level):
-    return LOWEST + round(level * (100 - LOWEST) / 100) if level else 0
+    return max(AUDIBLE, along([(volume, at) for at, volume in CURVE], level)) if level else 0
 
 
-def pressed(before, slider):
-    """1 or -1 when this change looks like one press of a phone's volume button, otherwise 0."""
-    moved = abs(slider - before)
-    if moved in (6, 7) or 3 <= moved <= 10 and slider in PRESSES:
-        return 1 if slider > before else -1
-    return 0
+def make_up(slider, own_volume=False):
+    """Undo the player's own volume, which is the cube of its slider, so the receiver can set it instead.
 
-
-def make_up(slider):
-    """Undo the player's own volume, which is the cube of its slider, so the receiver can set it instead."""
-    return (100 / max(slider, AUDIBLE)) ** 3
+    Without the receiver, undo only a part: the square has more useful positions than the cube.
+    """
+    return (100 / max(slider, AUDIBLE)) ** (1 if own_volume else 3)
 
 
 def is_playing(status):
@@ -1191,8 +1233,8 @@ def setup():
     slot = old["slot"] if old else next(n for n in range(100) if n not in [c["slot"] for c in configs])
     config = {"slot": slot, "name": name, "speaker": speaker, "level": level, "driver": driver, "ip": ip,
               "key": secrets.token_hex(24)}
-    if old and "max" in old:
-        config["max"] = old["max"]  # Running setup again must not lift a volume limit.
+    # Running setup again must not lift a volume limit, or change what controls the volume.
+    config.update({key: old[key] for key in ("max", "volume", "restore_volume_up_to") if key in (old or {})})
     set_key(player_folder(config))
     save(HOME / "config.json", {"receivers": sorted(configs + [config], key=lambda c: c["slot"])})
     show_link(config)
@@ -1264,7 +1306,7 @@ class Unit:
             time.sleep(3)
 
     def check_sound(self, now):
-        if self.speaker.connecting or not is_playing(self.engine.state):
+        if self.speaker.connecting or not is_playing(self.engine.state) or self.engine.slider < AUDIBLE:
             self.silent_since = None
         elif now - self.speaker.heard < 15:
             self.silent_since = now
